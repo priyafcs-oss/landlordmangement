@@ -42,6 +42,7 @@ Weekday, TenantDocument,
 } from "@/lib/types";
 import { TenantDocumentsEditor } from "@/components/TenantDocumentsEditor";
 import { ArchivedTenantsSection } from "@/components/ArchivedTenantsSection";
+import { defaultBond, fourWeeksRent } from "@/lib/agreementDefaults";
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, PROVIDER_ROLE_LABELS } from "@/lib/types";
 import { toast } from "sonner";
 import { BillsBoard } from "@/components/BillsBoard";
@@ -2634,6 +2635,7 @@ export function PropertyDialog({
     landSizeSqm: property?.landSizeSqm?.toString() ?? "",
     domainPropertyType: property?.domainPropertyType ?? "",
     dwellingConfiguration: (property?.dwellingConfiguration ?? "House") as Property["dwellingConfiguration"],
+    hasSwimmingPool: property?.hasSwimmingPool ?? undefined, // null (unset) shows blank, not "No"
   });
   const [form, setForm] = useState(buildForm);
   const [units, setUnits] = useState<PropertyUnit[]>(property?.units ?? []);
@@ -2840,6 +2842,10 @@ export function PropertyDialog({
             <Field label="Land size (m²)">
               <Input type="number" value={form.landSizeSqm} onChange={(e) => setForm({ ...form, landSizeSqm: e.target.value })} />
             </Field>
+            <Field label="Swimming pool on the premises">
+              <YesNoSelect value={form.hasSwimmingPool} onChange={(v) => setForm({ ...form, hasSwimmingPool: v })} />
+              <div className="mt-1 text-[11px] text-muted-foreground">Used on tenancy agreements.</div>
+            </Field>
           </div>
 
           {currentTenant && (
@@ -2936,6 +2942,7 @@ export function PropertyDialog({
                 landSizeSqm: form.landSizeSqm ? parseFloat(form.landSizeSqm) : undefined,
                 domainPropertyType: form.domainPropertyType || undefined,
                 dwellingConfiguration: form.dwellingConfiguration,
+                hasSwimmingPool: form.hasSwimmingPool,
                 units: form.dwellingConfiguration !== "House" && units.length > 0 ? units : undefined,
               };
               if (property) {
@@ -5465,7 +5472,7 @@ export function LeaseAgreementWizard({
   const [generatedBlob, setGeneratedBlob] = useState<Blob | null>(null);
 
   const buildPremises = () => ({
-    maxOccupants: property.maxOccupants?.toString() ?? "",
+    maxOccupants: (tenant?.maxOccupants ?? property.maxOccupants)?.toString() ?? "",
     premisesInclusions: property.premisesInclusions ?? "",
     smokeAlarmType: (property.smokeAlarmType ?? "Battery") as "Hardwired" | "Battery",
     // The vast majority of NSW residential smoke alarms are battery-operated with a replaceable
@@ -5497,7 +5504,7 @@ export function LeaseAgreementWizard({
     rentAmount: tenant?.rentAmount?.toString() ?? "",
     rentFrequency: (tenant?.rentFrequency ?? "Weekly") as RentFrequency,
     rentCycleStartDay: (tenant?.rentCycleStartDay ?? (tenant?.leaseStart ? weekdayName(tenant.leaseStart) : "Mon")) as Weekday,
-    bondAmount: tenant?.bondAmount?.toString() ?? "",
+    bondAmount: defaultBond(tenant, state.aiProposals)?.amount.toString() ?? "",
     bondPaidTo: (tenant?.bondPaidTo ?? "NSW Fair Trading") as NonNullable<Tenant["bondPaidTo"]>,
     leaseStart: tenant?.leaseStart ?? todayISO(),
     leaseDuration: (tenant?.leaseDuration ?? "12 Months") as LeaseDuration,
@@ -5560,7 +5567,6 @@ export function LeaseAgreementWizard({
 
   const saveStep1 = () => {
     updateProperty(property.id, {
-      maxOccupants: premises.maxOccupants ? parseInt(premises.maxOccupants, 10) : undefined,
       premisesInclusions: premises.premisesInclusions || undefined,
       smokeAlarmType: premises.smokeAlarmType,
       smokeAlarmBatteryReplaceable: premises.smokeAlarmBatteryReplaceable,
@@ -5595,6 +5601,8 @@ export function LeaseAgreementWizard({
       rentFrequency: leaseForm.rentFrequency,
       rentCycleStartDay: leaseForm.rentCycleStartDay,
       bondAmount: leaseForm.bondAmount ? parseFloat(leaseForm.bondAmount) : undefined,
+      // Per-tenancy now (null clears) — see 20261216150000_tenant_max_occupants.sql.
+      maxOccupants: premises.maxOccupants ? parseInt(premises.maxOccupants, 10) : null,
       bondPaidTo: leaseForm.bondAmount ? leaseForm.bondPaidTo : undefined,
       leaseStart: leaseForm.leaseStart || undefined,
       leaseExpiry: leaseForm.leaseExpiry || undefined,
@@ -5617,6 +5625,31 @@ export function LeaseAgreementWizard({
 
     setStep(3);
   };
+
+  // Where the prefilled bond came from — or, with nothing to go on, a one-tap 4-weeks'-rent suggestion.
+  const bondDefault = defaultBond(tenant, state.aiProposals);
+  const suggestedBond = fourWeeksRent(parseFloat(leaseForm.rentAmount) || 0, leaseForm.rentFrequency);
+  const bondHint = (
+    <div className="mt-1 text-[11px] text-muted-foreground">
+      {bondDefault && leaseForm.bondAmount === bondDefault.amount.toString() ? (
+        bondDefault.source === "tenant" ? (
+          "From the tenant record"
+        ) : bondDefault.source === "lease" ? (
+          "From the uploaded lease"
+        ) : (
+          "Suggested: 4 weeks' rent — check before generating"
+        )
+      ) : !leaseForm.bondAmount && suggestedBond > 0 ? (
+        <button
+          type="button"
+          className="text-primary underline"
+          onClick={() => setLeaseForm((f) => ({ ...f, bondAmount: suggestedBond.toString() }))}
+        >
+          Use 4 weeks' rent ({fmtCurrency(suggestedBond)})
+        </button>
+      ) : null}
+    </div>
+  );
 
   const buildValues = (): Record<string, string | boolean | undefined> => ({
     agreementDate: toDDMMYYYY(leaseForm.agreementDate) || undefined,
@@ -5747,6 +5780,13 @@ export function LeaseAgreementWizard({
                   value={premises.maxOccupants}
                   onChange={(e) => setPremises({ ...premises, maxOccupants: e.target.value })}
                 />
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  {tenant?.maxOccupants != null
+                    ? "From this tenant's details"
+                    : property.maxOccupants != null
+                      ? "From the property — saved to this tenant when you continue"
+                      : "Saved to this tenant when you continue"}
+                </div>
               </Field>
               <Field label="Inclusions">
                 <Input
@@ -5862,6 +5902,11 @@ export function LeaseAgreementWizard({
                   value={premises.hasSwimmingPool}
                   onChange={(v) => setPremises({ ...premises, hasSwimmingPool: v ?? false })}
                 />
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  {property.hasSwimmingPool != null
+                    ? "From property details"
+                    : "Not set in property details — defaulted to No"}
+                </div>
               </Field>
             </div>
 
@@ -6011,6 +6056,7 @@ export function LeaseAgreementWizard({
                     value={leaseForm.bondAmount}
                     onChange={(e) => setLeaseForm({ ...leaseForm, bondAmount: e.target.value })}
                   />
+                  {bondHint}
                 </Field>
                 <Field label="Lease start date">
                   <Input type="date" value={leaseForm.leaseStart} onChange={(e) => onStartChange(e.target.value)} />
@@ -6075,6 +6121,7 @@ export function LeaseAgreementWizard({
                   value={leaseForm.bondAmount}
                   onChange={(e) => setLeaseForm({ ...leaseForm, bondAmount: e.target.value })}
                 />
+                {bondHint}
               </Field>
             )}
             {leaseForm.bondAmount && (
@@ -8919,6 +8966,7 @@ export function TenantDialog({
     leaseExpiry: tenant?.leaseExpiry ?? initialValues?.leaseExpiry ?? "",
     leaseDuration: (tenant?.leaseDuration ?? initialValues?.leaseDuration ?? "") as LeaseDuration | "",
     vacatingDate: tenant?.vacatingDate ?? "",
+    maxOccupants: tenant?.maxOccupants?.toString() ?? "",
     lastRentIncreaseDate: tenant?.lastRentIncreaseDate ?? "",
     rentAmount: tenant?.rentAmount?.toString() ?? initialValues?.rentAmount?.toString() ?? "",
     rentFrequency: (tenant?.rentFrequency ?? initialValues?.rentFrequency ?? "Weekly") as RentFrequency,
@@ -9131,6 +9179,15 @@ export function TenantDialog({
               </div>
             )}
           </Field>
+          <Field label="Maximum occupants">
+            <Input
+              type="number"
+              min={1}
+              value={form.maxOccupants}
+              onChange={(e) => setForm({ ...form, maxOccupants: e.target.value })}
+            />
+            <div className="mt-1 text-[11px] text-muted-foreground">Used as the default on tenancy agreements.</div>
+          </Field>
           <Field label="Last rent increase date">
             <Input
               type="date"
@@ -9266,6 +9323,7 @@ export function TenantDialog({
                 leaseExpiry: form.leaseExpiry || undefined,
                 // null (not undefined) so clearing the date actually clears the column.
                 vacatingDate: form.vacatingDate || null,
+                maxOccupants: form.maxOccupants ? parseInt(form.maxOccupants, 10) : null,
                 leaseDuration: (form.leaseDuration || undefined) as LeaseDuration | undefined,
                 lastRentIncreaseDate: form.lastRentIncreaseDate || undefined,
                 rentAmount,

@@ -398,6 +398,8 @@ export interface Tenant {
   additionalLeaseTerms?: string | null;
   /** Application/onboarding paperwork filed against this tenant — ID, income proof, references. */
   tenantDocuments?: TenantDocument[] | null;
+  /** Maximum occupants for this tenancy (falls back to Property.maxOccupants). null clears. */
+  maxOccupants?: number | null;
   /** ISO date this tenant was archived — hidden from the Rental Hub, still shown (and restorable)
    * under the property's Tenancy tab. null/undefined = active. */
   archivedAt?: string | null;
