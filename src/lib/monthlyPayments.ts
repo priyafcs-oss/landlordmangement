@@ -67,6 +67,9 @@ export interface MonthlyPaymentsRow {
   bills: Partial<Record<BillScheduleType, BillCell>>;
   /** One per dwelling on a multi-dwelling property, otherwise one. */
   rent: RentCell[];
+  /** Bills not covered by a column — any type this property doesn't track (electricity, gas,
+   * repairs invoices, "Other"...) due this month, plus unpaid ones from earlier now overdue. */
+  otherBills: PaymentEvent[];
   attention: number;
 }
 
@@ -216,6 +219,24 @@ export function buildMonthlyPayments(params: {
         }
       }
 
+      // Anything not covered by one of this property's tracked bill columns.
+      const tracked = new Set(schedule.filter((l) => l.status === "expected" && l.type !== "Rent").map((l) => l.type));
+      const otherBills = params.bills
+        .filter((b) => b.propertyId === property.id && !tracked.has(b.billType))
+        .filter((b) => (b.dueDate >= start && b.dueDate <= end) || (b.dueDate < start && billOwed(b) > 0.005))
+        .sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0))
+        .map((b) => ({ ...billEvent(b, today), label: b.providerName ? `${b.billType} · ${b.providerName}` : b.label ? `${b.billType} · ${b.label}` : b.billType }));
+      for (const e of otherBills) {
+        if (e.state === "paid") {
+          summary.paidCount++;
+          summary.paidAmount += e.amount ?? 0;
+        } else {
+          summary.dueCount++;
+          summary.dueAmount += e.amount ?? 0;
+          if (e.state === "overdue") attention++;
+        }
+      }
+
       const loanRows = buildLoanTrackerRows({
         loans: params.loans.filter((l) => l.propertyId === property.id),
         statements: params.loanStatements,
@@ -247,7 +268,7 @@ export function buildMonthlyPayments(params: {
       });
 
       summary.attention += attention;
-      return { property, loans, bills, rent, attention };
+      return { property, loans, bills, rent, otherBills, attention };
     });
 
   return {

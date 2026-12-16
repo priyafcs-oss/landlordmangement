@@ -112,6 +112,31 @@ function BillCellView({ cell, property }: { cell?: BillCell; property: Property 
   );
 }
 
+function OtherBillsView({ events, property }: { events: PaymentEvent[]; property: Property }) {
+  if (events.length === 0) return <span className="text-muted-foreground">None</span>;
+  return (
+    <div className="space-y-1">
+      {events.map((e) =>
+        e.bill ? (
+          <BillDetailDialog
+            key={e.bill.id}
+            bill={e.bill}
+            propertyLabel={propertyLabel(property)}
+            trigger={
+              <button type="button" className="block w-full transition-opacity hover:opacity-80">
+                <Pill state={e.state} title={e.label}>
+                  <span className="block truncate text-[10px] opacity-70">{e.label}</span>
+                  {eventText(e)}
+                </Pill>
+              </button>
+            }
+          />
+        ) : null,
+      )}
+    </div>
+  );
+}
+
 function loanText(c: LoanCell): string {
   const s = c.slot;
   switch (s.state) {
@@ -274,7 +299,7 @@ export function MonthlyPaymentsTable(props: {
         )}
 
         <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
-          <table className="w-full min-w-[960px] border-separate border-spacing-0 text-xs">
+          <table className="w-full min-w-[1100px] border-separate border-spacing-0 text-xs">
             <thead>
               <tr className="text-left text-muted-foreground">
                 <th className="sticky left-0 z-10 w-36 border-b bg-card py-2 pr-2 font-medium">Property</th>
@@ -284,6 +309,7 @@ export function MonthlyPaymentsTable(props: {
                     {BILL_LINE_LABEL[t]}
                   </th>
                 ))}
+                <th className="w-48 border-b px-2 py-2 font-medium">Other bills</th>
                 <th className="border-b px-2 py-2 font-medium">Rent</th>
               </tr>
             </thead>
@@ -317,6 +343,9 @@ export function MonthlyPaymentsTable(props: {
                       <BillCellView cell={r.bills[t]} property={r.property} />
                     </td>
                   ))}
+                  <td className="border-b px-2 py-2">
+                    <OtherBillsView events={r.otherBills} property={r.property} />
+                  </td>
                   <td className="border-b px-2 py-2">
                     <RentCellsView cells={r.rent} />
                   </td>

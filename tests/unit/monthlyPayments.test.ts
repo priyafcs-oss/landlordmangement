@@ -80,6 +80,24 @@ describe("buildMonthlyPayments", () => {
   });
 });
 
+describe("other bills column", () => {
+  it("lists bills outside the tracked columns due this month, plus older unpaid ones", () => {
+    const [row] = run({
+      bills: [
+        bill({ id: "elec", billType: "Electricity", amount: 220, dueDate: "2026-12-28", providerName: "AGL" }),
+        bill({ id: "old", billType: "Other", amount: 480, dueDate: "2026-10-05", label: "Plumber" }),
+        bill({ id: "oldpaid", billType: "Other", amount: 90, dueDate: "2026-10-05", status: "Paid", paidDate: "2026-10-04" }),
+        bill({ id: "jan", billType: "Gas", amount: 75, dueDate: "2027-01-10" }),
+        bill({ id: "council", billType: "Council Rates", dueDate: "2026-12-20" }),
+      ],
+    }).rows;
+    expect(row.otherBills.map((e) => [e.bill?.id, e.state, e.label])).toEqual([
+      ["old", "overdue", "Other · Plumber"],
+      ["elec", "due", "Electricity · AGL"],
+    ]);
+  });
+});
+
 describe("shiftMonth", () => {
   it("moves across year ends", () => {
     expect(shiftMonth("2026-12", 1)).toBe("2027-01");

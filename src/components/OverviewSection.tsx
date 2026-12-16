@@ -1,26 +1,9 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { buildReminderViews, useImportLegacyReminders, type ReminderView } from "@/lib/dashboardReminders";
 import { useStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from "@/components/ui/chart";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Line,
-  ComposedChart,
-  XAxis,
-  YAxis,
-  ResponsiveContainer,
-} from "recharts";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -30,20 +13,17 @@ import {
   Activity as ActivityIcon,
   ShieldCheck,
 } from "lucide-react";
-import { BillDetailDialog } from "@/components/BillDetailDialog";
 import { FyBillTracker } from "@/components/FyBillTracker";
 import { buildFyBillTracker, effectiveBillSchedule, missingBillCount } from "@/lib/fyBillTracker";
-import { ausFinancialYear, buildActivityFeed, daysUntil, fmtCurrency, billOwed, formatDateWithWeekday, todayISO } from "@/lib/calculations";
+import { ausFinancialYear, fmtCurrency, formatDateWithWeekday, todayISO } from "@/lib/calculations";
 import {
   computeOverviewMetrics,
   computeCashflowSeries,
   computeBufferStatus,
-  computeUpcomingRepayments,
   computeBufferDetails,
   computeInsuranceAlerts,
   computeLoanAlerts,
   computeRentHeatmap,
-  computeValueDebtTrend,
 } from "@/lib/overview";
 import type {
   Property,
@@ -60,7 +40,6 @@ import type {
   Asset,
   Entity,
 } from "@/lib/types";
-import { DueInBadge } from "@/components/StatusBadges";
 
 export interface OverviewSectionProps {
   scopeLabel: string;
@@ -86,16 +65,6 @@ export interface OverviewSectionProps {
   topSlot?: ReactNode;
 }
 
-const CASHFLOW_CHART_CONFIG: ChartConfig = {
-  income: { label: "Income", color: "var(--primary)" },
-  expenses: { label: "Expenses", color: "var(--destructive)" },
-};
-
-const VALUE_DEBT_CHART_CONFIG: ChartConfig = {
-  value: { label: "Value", color: "var(--primary)" },
-  debt: { label: "Debt", color: "var(--muted-foreground)" },
-};
-
 export function OverviewSection({
   scopeLabel,
   greeting,
@@ -117,36 +86,13 @@ export function OverviewSection({
   showFyBills = false,
   topSlot,
 }: OverviewSectionProps) {
-  const [cashflowMonths, setCashflowMonths] = useState<6 | 12>(6);
-  const [valueDebtRange, setValueDebtRange] = useState<"12M" | "5Y" | "10Y">("12M");
-  const [repayWindow, setRepayWindow] = useState<7 | 14 | 30>(30);
 
   const metrics = computeOverviewMetrics(properties, loans, extraAssetsValue);
-  const cashflow = computeCashflowSeries(ledger, expenses, loans, cashflowMonths);
+  const cashflow = computeCashflowSeries(ledger, expenses, loans, 6);
   const bufferStatus = computeBufferStatus(buffers);
-  const repayments = computeUpcomingRepayments(loans, properties, repayWindow);
-  // The windowed "Upcoming repayments" list below only shows a loan once its next repayment
-  // falls inside the selected 7/14/30-day window — a loan due in 45 days simply doesn't appear.
-  // This persistent list always shows every active loan's actual next occurrence (a year-long
-  // lookahead is enough to find one for any repayment frequency), independent of that filter.
-  const nextRepaymentPerLoan = (() => {
-    const seen = new Set<string>();
-    return computeUpcomingRepayments(loans, properties, 366).items.filter((r) => {
-      if (seen.has(r.loanId)) return false;
-      seen.add(r.loanId);
-      return true;
-    });
-  })();
   const bufferDetails = computeBufferDetails(buffers, expenses, assets, entities);
   const insuranceAlerts = computeInsuranceAlerts(properties, insurancePolicies);
   const heatmap = computeRentHeatmap(ledger);
-  const valueDebtPoints = computeValueDebtTrend(
-    properties,
-    loans,
-    valuationSnapshots,
-    loanBalanceSnapshots,
-    valueDebtRange,
-  );
 
   const alerts: string[] = [
     ...insuranceAlerts.map((a) => a.label),
@@ -182,29 +128,6 @@ export function OverviewSection({
     metrics.totalDebt === 0 ? " with no debt" : ` against ${fmtCurrency(metrics.totalDebt)} of debt`
   }${alerts.length === 0 ? ", and nothing needs your attention right now." : `, but ${alerts.length} thing${alerts.length === 1 ? "" : "s"} need${alerts.length === 1 ? "s" : ""} attention.`}`;
 
-  const activityItems = buildActivityFeed({ expenses, ledger, properties, tenants });
-  const upcomingBills = bills
-    .filter((b) => b.status !== "Paid")
-    .map((b) => ({ bill: b, days: daysUntil(b.dueDate) }))
-    .sort((a, b) => a.days - b.days)
-    .slice(0, 10);
-  const propertyLookup = new Map(properties.map((p) => [p.id, p]));
-
-  const chartData = valueDebtPoints.map((p, i) => {
-    const lastActualIndex = valueDebtPoints.reduce(
-      (acc, pt, idx) => (!pt.projected ? idx : acc),
-      -1,
-    );
-    const showEst = p.projected || i === lastActualIndex;
-    return {
-      name: p.name,
-      value: p.projected ? undefined : p.value,
-      debt: p.projected ? undefined : p.debt,
-      valueEst: showEst ? p.value : undefined,
-      debtEst: showEst ? p.debt : undefined,
-    };
-  });
-  const hasProjection = valueDebtPoints.some((p) => p.projected);
 
   return (
     <div className="space-y-6">
@@ -243,82 +166,6 @@ export function OverviewSection({
 
           <ReminderBoard properties={properties} tenants={tenants} />
 
-          <Card>
-            <CardHeader className="pb-0">
-              <Tabs defaultValue="activity">
-                <TabsList>
-                  <TabsTrigger value="activity">Activity</TabsTrigger>
-                  <TabsTrigger value="bills">Upcoming bills</TabsTrigger>
-                </TabsList>
-                <TabsContent value="activity">
-                  <div className="space-y-2 py-2 text-sm">
-                    {activityItems.length === 0 && (
-                      <div className="text-xs text-muted-foreground">
-                        Nothing yet — activity shows up here as it happens.
-                      </div>
-                    )}
-                    {activityItems.map((item) => {
-                      const days = Math.abs(daysUntil(item.date));
-                      const rel = days === 0 ? "Today" : `${days}d ago`;
-                      return (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 text-xs"
-                        >
-                          <span className="min-w-0 flex-1">{item.label}</span>
-                          <span className="flex shrink-0 items-center gap-2">
-                            {item.amount !== undefined && (
-                              <span
-                                className={
-                                  item.amount < 0 ? "text-destructive" : "text-emerald-600"
-                                }
-                              >
-                                {item.amount < 0 ? "−" : "+"}
-                                {fmtCurrency(Math.abs(item.amount))}
-                              </span>
-                            )}
-                            <span className="text-muted-foreground">{rel}</span>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </TabsContent>
-                <TabsContent value="bills">
-                  <div className="space-y-2 py-2 text-sm">
-                    {upcomingBills.length === 0 && (
-                      <div className="text-xs text-muted-foreground">No unpaid bills on file.</div>
-                    )}
-                    {upcomingBills.map(({ bill }) => {
-                      const property = propertyLookup.get(bill.propertyId ?? "");
-                      return (
-                        <BillDetailDialog
-                          key={bill.id}
-                          bill={bill}
-                          propertyLabel={property?.address ?? "Property"}
-                          trigger={
-                            <button
-                              type="button"
-                              className="flex w-full items-center justify-between gap-2 rounded border p-2 text-left text-xs transition-colors hover:bg-muted/50"
-                            >
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate font-medium">{bill.billType} — {fmtCurrency(billOwed(bill))}</span>
-                                <span className="text-muted-foreground">{property?.address ?? "Property"}</span>
-                              </span>
-                              <Badge variant="outline" className="shrink-0">
-                                Due {formatDateWithWeekday(bill.dueDate)}
-                              </Badge>
-                            </button>
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                </TabsContent>
-              </Tabs>
-            </CardHeader>
-            <CardContent />
-          </Card>
         </div>
 
         <div className="space-y-4 lg:col-span-2">
@@ -381,327 +228,75 @@ export function OverviewSection({
             </div>
           )}
 
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-base">Cashflow</CardTitle>
-              <div className="flex gap-1">
-                <Button
-                  size="sm"
-                  variant={cashflowMonths === 6 ? "secondary" : "ghost"}
-                  className="h-7 px-2 text-xs"
-                  onClick={() => setCashflowMonths(6)}
-                >
-                  6M
-                </Button>
-                <Button
-                  size="sm"
-                  variant={cashflowMonths === 12 ? "secondary" : "ghost"}
-                  className="h-7 px-2 text-xs"
-                  onClick={() => setCashflowMonths(12)}
-                >
-                  12M
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <ChartContainer className="h-[200px] w-full" config={CASHFLOW_CHART_CONFIG}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={cashflow.months}>
-                    <defs>
-                      <linearGradient id="ov-income" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="var(--color-income)" stopOpacity={0.35} />
-                        <stop offset="95%" stopColor="var(--color-income)" stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="ov-expenses" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="var(--color-expenses)" stopOpacity={0.25} />
-                        <stop offset="95%" stopColor="var(--color-expenses)" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid vertical={false} strokeDasharray="3 3" />
-                    <XAxis dataKey="name" tickLine={false} axisLine={false} fontSize={12} />
-                    <YAxis tickLine={false} axisLine={false} fontSize={12} width={60} />
-                    <ChartTooltip content={<ChartTooltipContent />} />
-                    <Area
-                      type="monotone"
-                      dataKey="income"
-                      stroke="var(--color-income)"
-                      fill="url(#ov-income)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="expenses"
-                      stroke="var(--color-expenses)"
-                      fill="url(#ov-expenses)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </ChartContainer>
-              <div className="grid grid-cols-3 gap-2 border-t pt-3 text-xs sm:grid-cols-4">
-                <div>
-                  <div className="text-muted-foreground">Net / mo</div>
-                  <div
-                    className={`font-medium ${cashflow.netPerMonth < 0 ? "text-destructive" : "text-emerald-600"}`}
-                  >
-                    {cashflow.netPerMonth < 0 ? "−" : "+"}
-                    {fmtCurrency(Math.abs(cashflow.netPerMonth))}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">Money in</div>
-                  <div className="font-medium">{fmtCurrency(cashflow.moneyIn)}</div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">Money out</div>
-                  <div className="font-medium">{fmtCurrency(cashflow.moneyOut)}</div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">Projected</div>
-                  <div
-                    className={`font-medium ${cashflow.projected < 0 ? "text-destructive" : "text-emerald-600"}`}
-                  >
-                    {cashflow.projected < 0 ? "−" : "+"}
-                    {fmtCurrency(Math.abs(cashflow.projected))}
-                  </div>
-                </div>
-              </div>
-              <div className="space-y-2 border-t pt-3">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                    <Landmark className="h-3 w-3" /> Upcoming repayments
-                  </span>
-                  <div className="flex gap-1">
-                    {([7, 14, 30] as const).map((d) => (
-                      <Button
-                        key={d}
-                        size="sm"
-                        variant={repayWindow === d ? "secondary" : "ghost"}
-                        className="h-6 px-2 text-[11px]"
-                        onClick={() => setRepayWindow(d)}
-                      >
-                        {d}d
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-2 text-xs">
-                  <div>
-                    <div className="text-muted-foreground">Due</div>
-                    <div className="font-medium">{fmtCurrency(repayments.dueTotal)}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">Available</div>
-                    <div className="font-medium">{fmtCurrency(repayments.availableTotal)}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">Shortfall</div>
-                    <div className={`font-medium ${repayments.shortfallTotal > 0 ? "text-destructive" : "text-emerald-600"}`}>
-                      {repayments.shortfallTotal > 0 ? "−" : ""}
-                      {fmtCurrency(repayments.shortfallTotal)}
-                    </div>
-                  </div>
-                </div>
-                {repayments.items.length === 0 ? (
-                  <div className="text-xs text-muted-foreground">No repayments due in this window.</div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {repayments.items.map((r, i) => (
-                      <div
-                        key={`${r.loanId}-${r.dueDate}-${i}`}
-                        className={`rounded-md border p-2 text-xs ${r.shortfall ? "border-destructive/40 bg-destructive/5" : ""}`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium">
-                            {r.bankName}
-                            {r.accountNumber ? ` ····${r.accountNumber.slice(-4)}` : ""}
-                          </span>
-                          {r.shortfall && (
-                            <span className="flex items-center gap-1 text-destructive">
-                              <AlertTriangle className="h-3 w-3" /> Shortfall
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex items-center justify-between text-muted-foreground">
-                          <span>
-                            {r.propertyLabel} · {r.repaymentFrequency} · {r.dueDate}
-                          </span>
-                          <span className="font-medium text-foreground">{fmtCurrency(r.amount)}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {nextRepaymentPerLoan.length > 0 && !singleProperty && (
-                <div className="space-y-2 border-t pt-3">
-                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                    <Landmark className="h-3 w-3" /> Next repayment per loan
-                  </span>
-                  <div className="space-y-1.5">
-                    {nextRepaymentPerLoan.map((r) => (
-                      <div key={r.loanId} className="flex items-center justify-between gap-2 rounded-md border p-2 text-xs">
-                        <span className="min-w-0 font-medium">
-                          {r.bankName}
-                          {r.accountNumber ? ` ····${r.accountNumber.slice(-4)}` : ""}
-                          <span className="ml-1 font-normal text-muted-foreground">
-                            · {r.propertyLabel} · {r.repaymentFrequency}
-                          </span>
-                          <span className="mt-0.5 block font-normal text-muted-foreground">
-                            <span className="font-medium text-foreground/80">
-                              {r.isDirectDebit ? "Direct debit" : "Manual transfer"}
-                            </span>
-                            {r.linkedBankAccount ? ` · from ${r.linkedBankAccount}` : ""}
-                          </span>
+          {buffers.length > 0 && (
+            <Card>
+              <CardContent className="p-4">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="flex items-center gap-1 text-muted-foreground">
+                          <ShieldCheck className="h-3 w-3" /> Cash buffer
                         </span>
-                        <span className="text-right">
-                          <span className="font-medium">{r.dueDate}</span>
-                          <span className="ml-1 text-muted-foreground">{fmtCurrency(r.amount)}</span>
+                        <span
+                          className={bufferStatus.fullyCovered ? "text-emerald-600" : "text-amber-600"}
+                        >
+                          {bufferStatus.fullyCovered
+                            ? "Fully covered"
+                            : `${Math.round(bufferStatus.worstPct ?? 0)}% covered`}
                         </span>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {buffers.length > 0 && (
-                <div className="space-y-2 border-t pt-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-1 text-muted-foreground">
-                      <ShieldCheck className="h-3 w-3" /> Cash buffer
-                    </span>
-                    <span
-                      className={bufferStatus.fullyCovered ? "text-emerald-600" : "text-amber-600"}
-                    >
-                      {bufferStatus.fullyCovered
-                        ? "Fully covered"
-                        : `${Math.round(bufferStatus.worstPct ?? 0)}% covered`}
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={`h-full ${bufferStatus.fullyCovered ? "bg-emerald-500" : "bg-amber-500"}`}
-                      style={{ width: `${Math.min(100, bufferStatus.worstPct ?? 100)}%` }}
-                    />
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div>
-                      <div className="text-muted-foreground">Required</div>
-                      <div className="font-medium">{fmtCurrency(bufferDetails.totalRequired)}</div>
-                    </div>
-                    <div>
-                      <div className="text-muted-foreground">Available</div>
-                      <div className="font-medium">{fmtCurrency(bufferDetails.totalAvailable)}</div>
-                    </div>
-                    <div>
-                      <div className="text-muted-foreground">Shortfall</div>
-                      <div className={`font-medium ${bufferDetails.totalShortfall > 0 ? "text-destructive" : "text-emerald-600"}`}>
-                        {bufferDetails.totalShortfall > 0 ? "−" : ""}
-                        {fmtCurrency(bufferDetails.totalShortfall)}
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={`h-full ${bufferStatus.fullyCovered ? "bg-emerald-500" : "bg-amber-500"}`}
+                          style={{ width: `${Math.min(100, bufferStatus.worstPct ?? 100)}%` }}
+                        />
                       </div>
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    {bufferDetails.items.map((b) => (
-                      <div key={b.id} className="rounded-md border p-2 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-1 font-medium">
-                            <ShieldCheck className="h-3 w-3" /> {b.label}
-                          </span>
-                          <span className="text-muted-foreground">{b.target ? `${fmtCurrency(b.target)} required` : "—"}</span>
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div>
+                          <div className="text-muted-foreground">Required</div>
+                          <div className="font-medium">{fmtCurrency(bufferDetails.totalRequired)}</div>
                         </div>
-                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                          <div
-                            className={`h-full ${
-                              (b.coveredPercent ?? 0) >= 100 ? "bg-emerald-500" : (b.coveredPercent ?? 0) >= 50 ? "bg-amber-500" : "bg-destructive"
-                            }`}
-                            style={{ width: `${Math.min(100, b.coveredPercent ?? 0)}%` }}
-                          />
+                        <div>
+                          <div className="text-muted-foreground">Available</div>
+                          <div className="font-medium">{fmtCurrency(bufferDetails.totalAvailable)}</div>
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between text-muted-foreground">
-                          <span>
-                            {b.monthsCovered !== undefined ? `${b.monthsCovered.toFixed(1)} of ${b.targetMonths ?? "?"} mo` : "—"}
-                          </span>
-                          <span>{b.coveredPercent !== undefined ? `${b.coveredPercent}%` : ""}</span>
+                        <div>
+                          <div className="text-muted-foreground">Shortfall</div>
+                          <div className={`font-medium ${bufferDetails.totalShortfall > 0 ? "text-destructive" : "text-emerald-600"}`}>
+                            {bufferDetails.totalShortfall > 0 ? "−" : ""}
+                            {fmtCurrency(bufferDetails.totalShortfall)}
+                          </div>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0">
-              <div>
-                <CardTitle className="text-base">Value vs debt</CardTitle>
-                {hasProjection && (
-                  <div className="text-xs text-muted-foreground">Dashed years are estimated</div>
-                )}
-              </div>
-              <div className="flex gap-1">
-                {(["12M", "5Y", "10Y"] as const).map((r) => (
-                  <Button
-                    key={r}
-                    size="sm"
-                    variant={valueDebtRange === r ? "secondary" : "ghost"}
-                    className="h-7 px-2 text-xs"
-                    onClick={() => setValueDebtRange(r)}
-                  >
-                    {r}
-                  </Button>
-                ))}
-              </div>
-            </CardHeader>
-            <CardContent>
-              <ChartContainer className="h-[220px] w-full" config={VALUE_DEBT_CHART_CONFIG}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={chartData}>
-                    <defs>
-                      <linearGradient id="ov-value" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="var(--color-value)" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="var(--color-value)" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid vertical={false} strokeDasharray="3 3" />
-                    <XAxis dataKey="name" tickLine={false} axisLine={false} fontSize={12} />
-                    <YAxis tickLine={false} axisLine={false} fontSize={12} width={60} />
-                    <ChartTooltip content={<ChartTooltipContent />} />
-                    <Area
-                      type="monotone"
-                      dataKey="value"
-                      stroke="var(--color-value)"
-                      fill="url(#ov-value)"
-                      connectNulls={false}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="valueEst"
-                      stroke="var(--color-value)"
-                      strokeDasharray="4 4"
-                      fill="url(#ov-value)"
-                      connectNulls
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="debt"
-                      stroke="var(--color-debt)"
-                      dot={false}
-                      connectNulls={false}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="debtEst"
-                      stroke="var(--color-debt)"
-                      strokeDasharray="4 4"
-                      dot={false}
-                      connectNulls
-                    />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </ChartContainer>
-            </CardContent>
-          </Card>
+                      <div className="space-y-1.5">
+                        {bufferDetails.items.map((b) => (
+                          <div key={b.id} className="rounded-md border p-2 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="flex items-center gap-1 font-medium">
+                                <ShieldCheck className="h-3 w-3" /> {b.label}
+                              </span>
+                              <span className="text-muted-foreground">{b.target ? `${fmtCurrency(b.target)} required` : "—"}</span>
+                            </div>
+                            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                              <div
+                                className={`h-full ${
+                                  (b.coveredPercent ?? 0) >= 100 ? "bg-emerald-500" : (b.coveredPercent ?? 0) >= 50 ? "bg-amber-500" : "bg-destructive"
+                                }`}
+                                style={{ width: `${Math.min(100, b.coveredPercent ?? 0)}%` }}
+                              />
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-between text-muted-foreground">
+                              <span>
+                                {b.monthsCovered !== undefined ? `${b.monthsCovered.toFixed(1)} of ${b.targetMonths ?? "?"} mo` : "—"}
+                              </span>
+                              <span>{b.coveredPercent !== undefined ? `${b.coveredPercent}%` : ""}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+              </CardContent>
+            </Card>
+          )}
         </div>
       </div>
 
