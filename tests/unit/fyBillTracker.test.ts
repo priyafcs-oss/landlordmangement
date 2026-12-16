@@ -210,3 +210,49 @@ describe("rent with old tenant records that carry no dates (Facer Ct)", () => {
     expect(row.slots[0]).toMatchObject({ state: "paid", amount: 4680 });
   });
 });
+
+describe("rent per dwelling (Cornelia Rd, Junee St)", () => {
+  const credit = (tenantId: string, date: string, amount: number) =>
+    ({ id: tenantId + date, tenantId, date, type: "Rent Payment", description: "", debit: 0, credit: amount }) as LedgerEntry;
+  const units = [
+    { id: "u1", label: "Unit 1" },
+    { id: "u2", label: "Unit 2" },
+    { id: "u3", label: "Unit 3" },
+  ];
+  const tenants = [
+    { id: "sarb", name: "Sarbjeet", propertyId: "p1", rentAmount: 1000, rentFrequency: "Weekly", leaseStart: "2025-03-29", unitId: "u1" },
+    { id: "vinay", name: "Vinay", propertyId: "p1", rentAmount: 600, rentFrequency: "Weekly", leaseStart: "2025-11-07", vacatingDate: "2026-11-22", unitId: "u2" },
+    { id: "robin", name: "Robin", propertyId: "p1", rentAmount: 550, rentFrequency: "Weekly", leaseStart: "2026-11-22", unitId: "u2" },
+    { id: "yadu", name: "Yadu", propertyId: "p1", rentAmount: 400, rentFrequency: "Weekly", leaseStart: "2026-07-26" },
+  ] as Tenant[];
+  const ledger = [credit("sarb", "2026-11-15", 4000), credit("yadu", "2026-11-28", 1600)];
+  const rentLine = line({ type: "Rent", frequency: "Monthly" });
+
+  it("tracks rent by default even though the property is the owner's home", () => {
+    expect(defaultBillSchedule({}, [], tenants, TODAY).find((l) => l.type === "Rent")?.status).toBe("expected");
+  });
+
+  it("gives each dwelling its own rent row, plus a row for a tenant with no dwelling set", () => {
+    const rows = buildFyBillTracker({ schedule: [rentLine], fy: FY, bills: [], expenses: [], ledger, tenants, units, today: TODAY });
+    expect(rows.map((r) => r.label)).toEqual([
+      "Rent income · Unit 1",
+      "Rent income · Unit 2",
+      "Rent income · Unit 3",
+      "Rent income · Yadu (no dwelling set)",
+    ]);
+    const monthly = (w: number) => (w * 52) / 12;
+    // Unit 2 in November: Vinay to the 21st, Robin from the 22nd — one tenant at a time.
+    expect(rows[1].slots[4].expected).toBeCloseTo(monthly(600) * (21 / 30) + monthly(550) * (9 / 30), 0);
+    expect(rows[2].slots[4].state).toBe("na"); // vacant / nobody assigned
+    expect(rows[3].dwelling).toMatchObject({ unassigned: true });
+  });
+
+  it("hands a dwelling over to the next tenant even when the old record has no end date", () => {
+    const flat = [
+      { id: "peter", name: "Peter", propertyId: "p1", rentAmount: 380, rentFrequency: "Weekly", leaseStart: "2024-01-19", unitId: "gf" },
+      { id: "jas", name: "Jaspreet", propertyId: "p1", rentAmount: 530, rentFrequency: "Weekly", leaseStart: "2026-07-01", unitId: "gf" },
+    ] as Tenant[];
+    const periods = tenancyPeriods(flat, [], [{ id: "gf" }]);
+    expect(periods.find((p) => p.tenant.id === "peter")?.end).toBe("2026-06-30");
+  });
+});

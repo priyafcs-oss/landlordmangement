@@ -72,7 +72,7 @@ describe("buildMonthlyPayments", () => {
     const tenants = [{ id: "t1", propertyId: "p1", rentAmount: 600, rentFrequency: "Weekly" } as Tenant];
     const ledger = [{ id: "r", tenantId: "t1", date: "2026-12-05", type: "Rent Payment", description: "", debit: 0, credit: 1300 } as LedgerEntry];
     const [row] = run({ tenants, ledger }).rows;
-    expect(row.rent.slot).toMatchObject({ state: "part", amount: 1300 });
+    expect(row.rent[0].slot).toMatchObject({ state: "part", amount: 1300 });
   });
 
   it("leaves sold properties out", () => {

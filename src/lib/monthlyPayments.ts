@@ -56,13 +56,17 @@ export interface LoanCell {
 export interface RentCell {
   status: "expected" | "not_applicable" | "not_taken";
   slot?: TrackerSlot;
+  /** Which dwelling, on a multi-dwelling property. */
+  dwelling?: string;
+  unassigned?: boolean;
 }
 
 export interface MonthlyPaymentsRow {
   property: Property;
   loans: LoanCell[];
   bills: Partial<Record<BillScheduleType, BillCell>>;
-  rent: RentCell;
+  /** One per dwelling on a multi-dwelling property, otherwise one. */
+  rent: RentCell[];
   attention: number;
 }
 
@@ -177,16 +181,23 @@ export function buildMonthlyPayments(params: {
         expenses: params.expenses.filter((e) => e.propertyId === property.id),
         ledger: params.ledger.filter((l) => tenantIds.has(l.tenantId)),
         tenants,
+        units: property.units ?? [],
         today,
       });
       let attention = 0;
 
       const bills: MonthlyPaymentsRow["bills"] = {};
-      let rent: RentCell = { status: "not_applicable" };
+      const rent: RentCell[] = [];
       for (const row of tracker) {
         if (row.line.type === "Rent") {
-          rent = { status: row.line.status, slot: row.slots.find((s) => s.start === start) };
-          if (rent.slot?.state === "missing") attention++;
+          const cell: RentCell = {
+            status: row.line.status,
+            slot: row.slots.find((s) => s.start === start),
+            dwelling: row.dwelling?.label,
+            unassigned: row.dwelling?.unassigned,
+          };
+          rent.push(cell);
+          if (cell.slot?.state === "missing") attention++;
           continue;
         }
         if (row.line.status === "expected") used.add(row.line.type);

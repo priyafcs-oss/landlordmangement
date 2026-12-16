@@ -9,6 +9,7 @@ import type {
   LoanStatement,
   Property,
   PropertyBill,
+  PropertyUnit,
   Tenant,
 } from "@/lib/types";
 import { billOwed, fyRange, isBillOverdue, todayISO } from "@/lib/calculations";
@@ -67,6 +68,8 @@ export interface TrackerSlot {
 export interface TrackerRow {
   line: BillScheduleLine;
   label: string;
+  /** Rent on a multi-dwelling property is tracked per dwelling — which one this row is. */
+  dwelling?: { id?: string; label: string; unassigned?: boolean };
   slots: TrackerSlot[];
   paidTotal: number;
   owedTotal: number;
@@ -76,7 +79,7 @@ export interface TrackerRow {
 
 /** What a property is assumed to have when nothing has been set up yet. */
 export function defaultBillSchedule(
-  property: Pick<Property, "strataLevyFrequency" | "occupancyType">,
+  property: Pick<Property, "strataLevyFrequency">,
   insurancePolicies: Pick<InsurancePolicy, "premiumFrequency" | "premium" | "coverEnd">[],
   tenants: Pick<Tenant, "id">[],
   today = todayISO(),
@@ -108,7 +111,7 @@ export function defaultBillSchedule(
   }
   lines.push({
     type: "Rent",
-    status: property.occupancyType === "PPOR" || tenants.length === 0 ? "not_applicable" : "expected",
+    status: tenants.length === 0 ? "not_applicable" : "expected",
     frequency: "Monthly",
   });
   return lines;
@@ -261,27 +264,39 @@ function billRow(
 }
 
 /** Whether a tenant was renting during [start, end] — and for what share of those days. */
-/** When each tenant actually rented, per dwelling. Old tenant records often carry no dates at all
- * (no lease start, no vacate date, never archived) — so a tenancy starts at its lease start or,
- * failing that, its first rent payment, and ends at its vacate/archive date or, failing that, the
- * day before the next tenant on the same dwelling moved in. Only one tenancy per dwelling at a time. */
+export interface TenancyPeriod {
+  tenant: Tenant;
+  start: string;
+  end: string;
+  /** The dwelling's id; "__shared__" on a single-dwelling property; "__none_<tenantId>" for a tenant
+   * on a multi-dwelling property who hasn't been assigned a dwelling yet. */
+  lane: string;
+}
+
+/** When each tenant actually rented. Each dwelling has one tenant at a time: a tenancy starts at
+ * its lease start or, failing that, its first rent payment (old records often carry no dates), and
+ * ends at its vacate/archive date or, failing that, the day before the next tenant on the same
+ * dwelling moved in. On a multi-dwelling property, a tenant with no dwelling set is kept on a line of
+ * their own rather than guessed into one. */
 export function tenancyPeriods(
   tenants: Tenant[],
   ledger: LedgerEntry[],
-): { tenant: Tenant; start: string; end: string }[] {
+  units: Pick<PropertyUnit, "id">[] = [],
+): TenancyPeriod[] {
   const firstRent = new Map<string, string>();
   for (const e of ledger) {
     if (e.type !== "Rent Payment") continue;
-    const cur = firstRent.get(e.tenantId);
-    if (!cur || e.date < cur) firstRent.set(e.tenantId, e.date);
+    const first = firstRent.get(e.tenantId);
+    if (!first || e.date < first) firstRent.set(e.tenantId, e.date);
   }
+  const multi = units.length > 0;
   const byUnit = new Map<string, Tenant[]>();
   for (const t of tenants) {
-    const k = t.unitId ?? "__shared__";
+    const k = t.unitId ? t.unitId : multi ? `__none_${t.id}` : "__shared__";
     byUnit.set(k, [...(byUnit.get(k) ?? []), t]);
   }
-  const out: { tenant: Tenant; start: string; end: string }[] = [];
-  for (const list of byUnit.values()) {
+  const out: TenancyPeriod[] = [];
+  for (const [lane, list] of byUnit) {
     const withStart = list
       .map((t) => ({ t, start: t.leaseStart || firstRent.get(t.id) || "0000-01-01" }))
       .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
@@ -290,7 +305,7 @@ export function tenancyPeriods(
       const nextStart = withStart.slice(i + 1).find((n) => n.start > start)?.start;
       const handover = nextStart ? addDaysISO(nextStart, -1) : undefined;
       const end = [own, handover].filter(Boolean).sort()[0] ?? "9999-12-31";
-      out.push({ tenant: t, start, end });
+      out.push({ tenant: t, start, end, lane });
     });
   }
   return out;
@@ -307,8 +322,8 @@ function shareOf(p: { start: string; end: string }, start: string, end: string):
  * most 30/31-day months (and 35/42 days into the others), so 95% flagged a normal month as "part". */
 const RENT_RECEIVED_THRESHOLD = 0.88;
 
-function rentRow(fy: string, ledger: LedgerEntry[], tenants: Tenant[], today: string): TrackerSlot[] {
-  const periods = tenancyPeriods(tenants, ledger);
+function rentRow(fy: string, ledger: LedgerEntry[], periods: TenancyPeriod[], today: string): TrackerSlot[] {
+  const tenants = periods.map((p) => p.tenant);
   return fyWindows(fy, "Monthly").map((w) => {
     const expected = periods.reduce(
       (s, p) => s + rentPerPeriod(p.tenant.rentAmount || 0, p.tenant.rentFrequency, "Monthly") * shareOf(p, w.start, w.end),
@@ -339,19 +354,42 @@ export function buildFyBillTracker(params: {
   expenses: Expense[];
   ledger: LedgerEntry[];
   tenants: Tenant[];
+  /** The property's dwellings — rent gets one row per dwelling when there's more than one. */
+  units?: PropertyUnit[];
   today?: string;
 }): TrackerRow[] {
-  const { schedule, fy, bills, expenses, ledger, tenants, today = todayISO() } = params;
+  const { schedule, fy, bills, expenses, ledger, tenants, units = [], today = todayISO() } = params;
   const { start, end } = fyRange(fy);
-  return schedule.map((line) => {
-    let slots: TrackerSlot[];
-    if (line.status !== "expected") {
-      slots = [{ key: "FY", label: "FY", start, end, state: "na", bills: [], expenses: [] }];
-    } else if (line.type === "Rent") {
-      slots = rentRow(fy, ledger, tenants, today);
-    } else {
-      slots = billRow(line, fy, bills, expenses, today);
+  const periods = tenancyPeriods(tenants, ledger, units);
+  const rentLanes = (): { slots: TrackerSlot[]; dwelling?: TrackerRow["dwelling"] }[] => {
+    if (units.length === 0) return [{ slots: rentRow(fy, ledger, periods, today) }];
+    const lanes: { slots: TrackerSlot[]; dwelling?: TrackerRow["dwelling"] }[] = units.map((u) => ({
+      slots: rentRow(fy, ledger, periods.filter((p) => p.lane === u.id), today),
+      dwelling: { id: u.id, label: u.label || u.address || "Dwelling" },
+    }));
+    // Tenants with no dwelling set who rented during this FY — each on a line of their own.
+    for (const p of periods) {
+      if (!p.lane.startsWith("__none_") || p.end < start || p.start > end) continue;
+      lanes.push({
+        slots: rentRow(fy, ledger, [p], today),
+        dwelling: { label: `${p.tenant.name} (no dwelling set)`, unassigned: true },
+      });
     }
+    return lanes;
+  };
+  return schedule.flatMap((line) => {
+    const variants: { slots: TrackerSlot[]; dwelling?: TrackerRow["dwelling"] }[] =
+      line.status !== "expected"
+        ? [{ slots: [{ key: "FY", label: "FY", start, end, state: "na", bills: [], expenses: [] }] }]
+        : line.type === "Rent"
+          ? rentLanes()
+          : [{ slots: billRow(line, fy, bills, expenses, today) }];
+    return variants.map(({ slots, dwelling }) => buildRow(line, slots, dwelling));
+  });
+}
+
+function buildRow(line: BillScheduleLine, slots: TrackerSlot[], dwelling?: TrackerRow["dwelling"]): TrackerRow {
+  {
     const sum = (pred: (s: TrackerSlot) => boolean) =>
       slots.filter(pred).reduce((acc, s) => acc + (s.amount ?? 0), 0);
     const rentExpected =
@@ -360,7 +398,8 @@ export function buildFyBillTracker(params: {
         : undefined;
     return {
       line,
-      label: BILL_LINE_LABEL[line.type],
+      label: dwelling ? `${BILL_LINE_LABEL[line.type]} · ${dwelling.label}` : BILL_LINE_LABEL[line.type],
+      dwelling,
       slots,
       paidTotal: slots.reduce(
         (acc, s) => acc + (s.paid ?? (s.state === "paid" || s.state === "part" ? (s.amount ?? 0) : 0)),
@@ -370,7 +409,7 @@ export function buildFyBillTracker(params: {
       expectedTotal: rentExpected ?? (line.status === "expected" ? line.expectedAmount : undefined),
       missingCount: slots.filter((s) => s.state === "missing").length,
     };
-  });
+  }
 }
 
 /** Missing bills (not rent) across the tracker — for the Overview's status line. */

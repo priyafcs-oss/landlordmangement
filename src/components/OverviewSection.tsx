@@ -158,6 +158,7 @@ export function OverviewSection({
     const missing = missingBillCount(
       buildFyBillTracker({
         schedule: effectiveBillSchedule(singleProperty, insurancePolicies, tenants),
+        units: singleProperty.units ?? [],
         fy,
         bills,
         expenses,

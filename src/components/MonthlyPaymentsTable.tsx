@@ -160,6 +160,22 @@ function LoansCellView({ loans }: { loans: LoanCell[] }) {
   );
 }
 
+function RentCellsView({ cells }: { cells: RentCell[] }) {
+  if (cells.length === 0) return <Pill state="na">N/A</Pill>;
+  return (
+    <div className="space-y-1">
+      {cells.map((c, i) => (
+        <div key={i}>
+          {c.dwelling && (
+            <span className={`block text-[10px] ${c.unassigned ? "italic text-muted-foreground" : "text-muted-foreground"}`}>{c.dwelling}</span>
+          )}
+          <RentCellView cell={c} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function RentCellView({ cell }: { cell: RentCell }) {
   if (cell.status !== "expected" || !cell.slot) return <Pill state="na">N/A</Pill>;
   const s = cell.slot;
@@ -302,7 +318,7 @@ export function MonthlyPaymentsTable(props: {
                     </td>
                   ))}
                   <td className="border-b px-2 py-2">
-                    <RentCellView cell={r.rent} />
+                    <RentCellsView cells={r.rent} />
                   </td>
                 </tr>
               ))}

@@ -136,7 +136,8 @@ export function FyBillTracker({
   const [setupOpen, setSetupOpen] = useState(false);
   const [addBillType, setAddBillType] = useState<BillType | null>(null);
   const schedule = effectiveBillSchedule(property, insurancePolicies, tenants);
-  const rows = buildFyBillTracker({ schedule, fy, bills, expenses, ledger, tenants });
+  const rows = buildFyBillTracker({ schedule, fy, bills, expenses, ledger, tenants, units: property.units ?? [] });
+  const unassigned = rows.filter((r) => r.dwelling?.unassigned).length;
   const loanRows = buildLoanTrackerRows({ loans, statements: state.loanStatements ?? [], fy });
   const fyOptions = buildFyOptions(4);
 
@@ -166,7 +167,7 @@ export function FyBillTracker({
       </CardHeader>
       <CardContent className="space-y-4">
         {rows.map((row) => (
-          <div key={row.line.type} className="space-y-1.5">
+          <div key={row.label} className="space-y-1.5">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
               <span className="font-medium">
                 {row.label}
@@ -208,6 +209,12 @@ export function FyBillTracker({
             )}
           </div>
         ))}
+        {unassigned > 0 && (
+          <p className="rounded-md border border-dashed p-2 text-xs text-muted-foreground">
+            {unassigned} tenant{unassigned === 1 ? " has" : "s have"} no dwelling set. Edit the tenant in the Rental Hub and pick
+            their dwelling so rent is tracked per dwelling (one tenant at a time each).
+          </p>
+        )}
         {loanRows.map((r) => (
           <LoanRow key={r.loan.id} row={r} />
         ))}
