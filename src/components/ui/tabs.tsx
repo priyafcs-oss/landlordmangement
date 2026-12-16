@@ -12,7 +12,12 @@ const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground",
+      // max-w-full + overflow-x-auto: a row of tabs wider than a phone screen scrolls sideways
+      // instead of running off the edge (main has overflow-x-hidden, so it was unreachable).
+      // justify-start, not center: centred overflow pushes the first tabs off the left edge where
+      // scrolling can't reach them. (The list is inline-flex, sized to its tabs, so on desktop the
+      // alignment makes no visible difference.)
+      "inline-flex h-9 max-w-full items-center justify-start overflow-x-auto rounded-lg bg-muted p-1 text-muted-foreground",
       className,
     )}
     {...props}

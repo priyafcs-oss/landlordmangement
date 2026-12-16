@@ -149,9 +149,11 @@ function RentalHubPage() {
 
       {tenants.length > 1 && (
         <Tabs value={activeTenantId} onValueChange={setActiveTenantId}>
-          <TabsList className="flex-wrap">
+          {/* h-auto: the base TabsList is a fixed 36px tall, so wrapped rows (several tenants on a
+              phone) spilled out underneath the content below, which then swallowed the taps. */}
+          <TabsList className="h-auto w-full flex-wrap justify-start gap-1 sm:w-auto">
             {tenants.map((t) => (
-              <TabsTrigger key={t.id} value={t.id}>
+              <TabsTrigger key={t.id} value={t.id} className="min-h-9 whitespace-normal text-left">
                 {t.name} — {hasMovedOut(t) ? "moved out" : `${fmtCurrency(t.rentAmount)}/${t.rentFrequency}`}
               </TabsTrigger>
             ))}
