@@ -1,0 +1,316 @@
+import type {
+  BillScheduleFrequency,
+  BillScheduleLine,
+  BillScheduleType,
+  Expense,
+  InsurancePolicy,
+  LedgerEntry,
+  Property,
+  PropertyBill,
+  Tenant,
+} from "@/lib/types";
+import { billOwed, fyRange, isBillOverdue, todayISO } from "@/lib/calculations";
+import { rentPayments, rentPerPeriod } from "@/lib/tenancy";
+
+/** Expense categories that count as a payment for each tracked bill line — for bills paid without
+ * a bill record (land tax paid by hand, water deducted on an agent statement). */
+const EXPENSE_CATEGORIES_FOR: Partial<Record<BillScheduleType, string[]>> = {
+  "Council Rates": ["Council Rates"],
+  "Land Tax": ["Land Tax"],
+  Water: ["Water Charges"],
+  Insurance: ["Insurance"],
+  Strata: ["Strata Levies", "Body Corporate Fees"],
+  Electricity: ["Electricity"],
+  Gas: ["Gas"],
+};
+
+export const BILL_LINE_LABEL: Record<BillScheduleType, string> = {
+  "Council Rates": "Council rates",
+  "Land Tax": "Land tax",
+  Water: "Water",
+  Insurance: "Insurance",
+  Strata: "Strata",
+  Electricity: "Electricity",
+  Gas: "Gas",
+  Other: "Other",
+  Rent: "Rent income",
+};
+
+export type SlotState = "paid" | "part" | "due" | "overdue" | "missing" | "upcoming" | "na";
+
+export interface TrackerSlot {
+  key: string;
+  /** "Q1", "Jul", "FY" */
+  label: string;
+  start: string;
+  end: string;
+  state: SlotState;
+  /** Paid/received amount for paid & part, amount still owed for due/overdue. */
+  amount?: number;
+  /** Expected for this slot (rent, or a line with an expected yearly amount). */
+  expected?: number;
+  /** Paid date for paid, due date for due/overdue. */
+  date?: string;
+  bills: PropertyBill[];
+  expenses: Expense[];
+  /** Covered by one payment for the whole year, made in an earlier slot. */
+  coveredByAnnual?: boolean;
+}
+
+export interface TrackerRow {
+  line: BillScheduleLine;
+  label: string;
+  slots: TrackerSlot[];
+  paidTotal: number;
+  owedTotal: number;
+  expectedTotal?: number;
+  missingCount: number;
+}
+
+/** What a property is assumed to have when nothing has been set up yet. */
+export function defaultBillSchedule(
+  property: Pick<Property, "strataLevyFrequency" | "occupancyType">,
+  insurancePolicies: Pick<InsurancePolicy, "premiumFrequency" | "premium" | "coverEnd">[],
+  tenants: Pick<Tenant, "id">[],
+  today = todayISO(),
+): BillScheduleLine[] {
+  const policy =
+    insurancePolicies.find((p) => !p.coverEnd || p.coverEnd >= today) ?? insurancePolicies[0];
+  const insuranceFreq: BillScheduleFrequency =
+    policy?.premiumFrequency === "Monthly"
+      ? "Monthly"
+      : policy?.premiumFrequency === "Quarterly"
+        ? "Quarterly"
+        : "Annual";
+  const insuranceYearly =
+    policy?.premium && policy.premium > 0
+      ? policy.premium * (insuranceFreq === "Monthly" ? 12 : insuranceFreq === "Quarterly" ? 4 : 1)
+      : undefined;
+  const lines: BillScheduleLine[] = [
+    { type: "Council Rates", status: "expected", frequency: "Quarterly" },
+    { type: "Land Tax", status: "expected", frequency: "Annual" },
+    { type: "Water", status: "expected", frequency: "Quarterly" },
+    { type: "Insurance", status: "expected", frequency: insuranceFreq, expectedAmount: insuranceYearly },
+  ];
+  if (property.strataLevyFrequency) {
+    lines.push({
+      type: "Strata",
+      status: "expected",
+      frequency: property.strataLevyFrequency === "Annually" ? "Annual" : "Quarterly",
+    });
+  }
+  lines.push({
+    type: "Rent",
+    status: property.occupancyType === "PPOR" || tenants.length === 0 ? "not_applicable" : "expected",
+    frequency: "Monthly",
+  });
+  return lines;
+}
+
+export function effectiveBillSchedule(
+  property: Pick<Property, "billSchedule" | "strataLevyFrequency" | "occupancyType">,
+  insurancePolicies: Pick<InsurancePolicy, "premiumFrequency" | "premium" | "coverEnd">[],
+  tenants: Pick<Tenant, "id">[],
+  today = todayISO(),
+): BillScheduleLine[] {
+  return property.billSchedule && property.billSchedule.length > 0
+    ? property.billSchedule
+    : defaultBillSchedule(property, insurancePolicies, tenants, today);
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const lastDayOf = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m = 1..12
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** The FY split into 1, 4 or 12 windows, in order from July. */
+export function fyWindows(fy: string, frequency: BillScheduleFrequency) {
+  const { start, end } = fyRange(fy);
+  if (frequency === "Annual") return [{ key: "FY", label: "FY", start, end }];
+  const startYear = parseInt(start.slice(0, 4), 10);
+  const step = frequency === "Quarterly" ? 3 : 1;
+  const out: { key: string; label: string; start: string; end: string }[] = [];
+  for (let i = 0; i < 12; i += step) {
+    const m0 = ((6 + i) % 12) + 1; // 7..12, 1..6
+    const y0 = m0 >= 7 ? startYear : startYear + 1;
+    const m1 = m0 + step - 1;
+    const label =
+      frequency === "Quarterly"
+        ? `Q${i / 3 + 1} ${MONTHS[m0 - 1]}–${MONTHS[m1 - 1]}`
+        : MONTHS[m0 - 1];
+    out.push({
+      key: `${y0}-${pad(m0)}`,
+      label,
+      start: `${y0}-${pad(m0)}-01`,
+      end: `${y0}-${pad(m1)}-${pad(lastDayOf(y0, m1))}`,
+    });
+  }
+  return out;
+}
+
+const daysBetween = (a: string, b: string) =>
+  Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
+
+function paidAmountOf(b: PropertyBill): number {
+  if (b.status === "Paid") return b.paidAmount ?? b.amount;
+  if (b.status === "Partial") return b.paidAmount ?? 0;
+  return 0;
+}
+
+/** One payment that clearly covers the whole year — a bill/expense whose period spans ~a year, or
+ * one at least 90% of the line's expected yearly amount. */
+function coversWholeYear(
+  item: { amount: number; periodStart?: string; periodEnd?: string },
+  line: BillScheduleLine,
+): boolean {
+  if (item.periodStart && item.periodEnd && daysBetween(item.periodStart, item.periodEnd) >= 300) return true;
+  return !!line.expectedAmount && line.expectedAmount > 0 && item.amount >= 0.9 * line.expectedAmount;
+}
+
+function billRow(
+  line: BillScheduleLine,
+  fy: string,
+  bills: PropertyBill[],
+  expenses: Expense[],
+  today: string,
+): TrackerSlot[] {
+  const { start: fyStart, end: fyEnd } = fyRange(fy);
+  const linked = new Set(bills.map((b) => b.linkedExpenseId).filter(Boolean) as string[]);
+  const lineBills = bills.filter(
+    (b) => b.billType === line.type && b.dueDate >= fyStart && b.dueDate <= fyEnd,
+  );
+  const cats = EXPENSE_CATEGORIES_FOR[line.type] ?? [];
+  const lineExpenses = expenses.filter((e) => {
+    const d = e.paidDate ?? e.date;
+    return (
+      !linked.has(e.id) &&
+      e.direction !== "Income" &&
+      cats.includes(e.category ?? "") &&
+      d >= fyStart &&
+      d <= fyEnd
+    );
+  });
+
+  const windows = fyWindows(fy, line.frequency);
+  const perSlotExpected =
+    line.expectedAmount && line.expectedAmount > 0 ? line.expectedAmount / windows.length : undefined;
+  let annualPaidAt: string | null = null; // end of the window holding a whole-year payment
+
+  return windows.map((w) => {
+    const sb = lineBills.filter((b) => b.dueDate >= w.start && b.dueDate <= w.end);
+    const se = lineExpenses.filter((e) => {
+      const d = e.paidDate ?? e.date;
+      return d >= w.start && d <= w.end;
+    });
+    const slot: TrackerSlot = { ...w, state: "upcoming", bills: sb, expenses: se, expected: perSlotExpected };
+
+    if (sb.length || se.length) {
+      const owing = sb.filter((b) => billOwed(b) > 0.005);
+      const paid = sb.reduce((s, b) => s + paidAmountOf(b), 0) + se.reduce((s, e) => s + e.cost, 0);
+      if (owing.length) {
+        slot.state = owing.some((b) => isBillOverdue(b, today)) ? "overdue" : "due";
+        slot.amount = owing.reduce((s, b) => s + billOwed(b), 0);
+        slot.date = owing.map((b) => b.dueDate).sort()[0];
+      } else {
+        slot.state = "paid";
+        slot.amount = paid;
+        slot.date = [
+          ...sb.map((b) => b.paidDate ?? b.dueDate),
+          ...se.map((e) => e.paidDate ?? e.date),
+        ].sort().at(-1);
+      }
+      if (
+        windows.length > 1 &&
+        [
+          ...sb.map((b) => ({ amount: b.amount, periodStart: b.periodStart, periodEnd: b.periodEnd })),
+          ...se.map((e) => ({ amount: e.cost, periodStart: e.periodStart, periodEnd: e.periodEnd })),
+        ].some((i) => coversWholeYear(i, line))
+      ) {
+        annualPaidAt = w.end;
+      }
+      return slot;
+    }
+    if (annualPaidAt) {
+      slot.state = "paid";
+      slot.coveredByAnnual = true;
+      return slot;
+    }
+    slot.state = w.end < today ? "missing" : "upcoming";
+    return slot;
+  });
+}
+
+/** Whether a tenant was renting during [start, end] — and for what share of those days. */
+function tenancyShare(t: Tenant, start: string, end: string): number {
+  const from = t.leaseStart && t.leaseStart > start ? t.leaseStart : start;
+  const stop = t.vacatingDate ?? (t.archivedAt ? t.archivedAt.slice(0, 10) : undefined);
+  const to = stop && stop < end ? stop : end;
+  if (to < from) return 0;
+  return (daysBetween(from, to) + 1) / (daysBetween(start, end) + 1);
+}
+
+function rentRow(fy: string, ledger: LedgerEntry[], tenants: Tenant[], today: string): TrackerSlot[] {
+  return fyWindows(fy, "Monthly").map((w) => {
+    const expected = tenants.reduce(
+      (s, t) => s + rentPerPeriod(t.rentAmount || 0, t.rentFrequency, "Monthly") * tenancyShare(t, w.start, w.end),
+      0,
+    );
+    const entries = rentPayments(ledger, tenants, w.start, w.end);
+    const received = entries.reduce((s, e) => s + e.credit, 0);
+    const slot: TrackerSlot = {
+      ...w,
+      state: "upcoming",
+      bills: [],
+      expenses: [],
+      expected: Math.round(expected * 100) / 100,
+      amount: received,
+      date: entries.map((e) => e.date).sort().at(-1),
+    };
+    if (received > 0.005) slot.state = expected > 0 && received < expected * 0.95 ? "part" : "paid";
+    else if (expected < 0.005) slot.state = "na";
+    else slot.state = w.end < today ? "missing" : "upcoming";
+    return slot;
+  });
+}
+
+export function buildFyBillTracker(params: {
+  schedule: BillScheduleLine[];
+  fy: string;
+  bills: PropertyBill[];
+  expenses: Expense[];
+  ledger: LedgerEntry[];
+  tenants: Tenant[];
+  today?: string;
+}): TrackerRow[] {
+  const { schedule, fy, bills, expenses, ledger, tenants, today = todayISO() } = params;
+  const { start, end } = fyRange(fy);
+  return schedule.map((line) => {
+    let slots: TrackerSlot[];
+    if (line.status !== "expected") {
+      slots = [{ key: "FY", label: "FY", start, end, state: "na", bills: [], expenses: [] }];
+    } else if (line.type === "Rent") {
+      slots = rentRow(fy, ledger, tenants, today);
+    } else {
+      slots = billRow(line, fy, bills, expenses, today);
+    }
+    const sum = (pred: (s: TrackerSlot) => boolean) =>
+      slots.filter(pred).reduce((acc, s) => acc + (s.amount ?? 0), 0);
+    const rentExpected =
+      line.type === "Rent" && line.status === "expected"
+        ? slots.reduce((acc, s) => acc + (s.expected ?? 0), 0)
+        : undefined;
+    return {
+      line,
+      label: BILL_LINE_LABEL[line.type],
+      slots,
+      paidTotal: sum((s) => s.state === "paid" || s.state === "part"),
+      owedTotal: sum((s) => s.state === "due" || s.state === "overdue"),
+      expectedTotal: rentExpected ?? (line.status === "expected" ? line.expectedAmount : undefined),
+      missingCount: slots.filter((s) => s.state === "missing").length,
+    };
+  });
+}
+
+/** Missing bills (not rent) across the tracker — for the Overview's status line. */
+export function missingBillCount(rows: TrackerRow[]): number {
+  return rows.filter((r) => r.line.type !== "Rent").reduce((s, r) => s + r.missingCount, 0);
+}

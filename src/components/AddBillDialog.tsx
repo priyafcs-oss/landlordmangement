@@ -56,8 +56,14 @@ export function AddBillDialog({
   initialProposal,
   open: openProp,
   onOpenChange: onOpenChangeProp,
+  defaultBillType = "Water",
+  hideTrigger = false,
 }: {
   propertyId?: string;
+  /** Bill type the blank form starts on (e.g. "Council Rates" from the FY bills tracker). */
+  defaultBillType?: BillType;
+  /** Controlled use with no "Add Bill" button of its own. */
+  hideTrigger?: boolean;
   /** Pre-fills the form from an already-staged "bill" proposal (Universal Upload's post-upload
    * review) instead of running extract-bill again — the extraction already happened once when
    * the document was classified, no need to pay for a second Gemini call. */
@@ -100,8 +106,8 @@ export function AddBillDialog({
   const blankForm = () => ({
     propertyId: lockedPropertyId ?? "",
     unitId: "",
-    billType: "Water" as BillType,
-    category: billTypeToDefaultCategory("Water") as ExpenseCategory,
+    billType: defaultBillType,
+    category: billTypeToDefaultCategory(defaultBillType) as ExpenseCategory,
     providerName: "",
     portalUrl: "",
     portalUsername: "",
@@ -121,12 +127,12 @@ export function AddBillDialog({
 
   const [form, setForm] = useState(blankForm());
   const [instalments, setInstalments] = useState<InstalmentRow[]>([]);
-  const [lineItems, setLineItems] = useState<BillLineRow[]>([blankBillLine("Water")]);
+  const [lineItems, setLineItems] = useState<BillLineRow[]>([blankBillLine(defaultBillType)]);
   const reset = () => {
     reading.reset();
     setForm(blankForm());
     setInstalments([]);
-    setLineItems([blankBillLine(form.billType)]);
+    setLineItems([blankBillLine(defaultBillType)]);
     setConfidence(null);
     setExtractSummary(null);
     setDocExpanded(false);
@@ -421,7 +427,7 @@ export function AddBillDialog({
       open={open}
       onOpenChange={setOpen}
     >
-      {!initialProposal && (
+      {!initialProposal && !hideTrigger && (
         <DialogTrigger asChild>
           <Button size="sm" className="gap-1">
             <Plus className="h-3 w-3" /> Add Bill

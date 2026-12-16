@@ -31,7 +31,9 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { BillDetailDialog } from "@/components/BillDetailDialog";
-import { buildActivityFeed, daysUntil, fmtCurrency, billOwed, formatDateWithWeekday, todayISO } from "@/lib/calculations";
+import { FyBillTracker } from "@/components/FyBillTracker";
+import { buildFyBillTracker, effectiveBillSchedule, missingBillCount } from "@/lib/fyBillTracker";
+import { ausFinancialYear, buildActivityFeed, daysUntil, fmtCurrency, billOwed, formatDateWithWeekday, todayISO } from "@/lib/calculations";
 import {
   computeOverviewMetrics,
   computeCashflowSeries,
@@ -78,6 +80,8 @@ export interface OverviewSectionProps {
   entities: Entity[];
   extraAssetsValue?: number;
   headerRight?: ReactNode;
+  /** Property Overview page only: show the FY bills tracker (and its "bills missing" alert). */
+  showFyBills?: boolean;
 }
 
 const CASHFLOW_CHART_CONFIG: ChartConfig = {
@@ -108,6 +112,7 @@ export function OverviewSection({
   entities,
   extraAssetsValue = 0,
   headerRight,
+  showFyBills = false,
 }: OverviewSectionProps) {
   const [cashflowMonths, setCashflowMonths] = useState<6 | 12>(6);
   const [valueDebtRange, setValueDebtRange] = useState<"12M" | "5Y" | "10Y">("12M");
@@ -144,6 +149,23 @@ export function OverviewSection({
     ...insuranceAlerts.map((a) => a.label),
     ...computeLoanAlerts(loans, properties).map((a) => a.label),
   ];
+  const singleProperty = showFyBills && properties.length === 1 ? properties[0] : null;
+  if (singleProperty) {
+    const fy = ausFinancialYear(todayISO());
+    const missing = missingBillCount(
+      buildFyBillTracker({
+        schedule: effectiveBillSchedule(singleProperty, insurancePolicies, tenants),
+        fy,
+        bills,
+        expenses,
+        ledger,
+        tenants,
+      }),
+    );
+    if (missing > 0) {
+      alerts.push(`${missing} bill${missing === 1 ? "" : "s"} missing for FY ${fy.slice(0, 4)}-${fy.slice(7, 9)} — see FY bills`);
+    }
+  }
   if (cashflow.netPerMonth < 0) alerts.push("Cashflow was negative last month");
   if (metrics.lvrPercent >= 80) alerts.push(`LVR is high at ${metrics.lvrPercent}%`);
   if (bufferStatus.worstPct !== null && bufferStatus.worstPct < 100) {
@@ -294,6 +316,16 @@ export function OverviewSection({
         </div>
 
         <div className="space-y-4 lg:col-span-2">
+          {singleProperty && (
+            <FyBillTracker
+              property={singleProperty}
+              bills={bills}
+              expenses={expenses}
+              ledger={ledger}
+              tenants={tenants}
+              insurancePolicies={insurancePolicies}
+            />
+          )}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <MetricTile
               icon={<Landmark className="h-4 w-4" />}

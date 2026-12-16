@@ -161,6 +161,22 @@ export interface Property {
    * changes, giving each dwelling its own address/bedroom count for tenant-facing purposes. */
   dwellingConfiguration?: "House" | "Dual Key" | "House + Granny Flat";
   units?: PropertyUnit[];
+  /** The bills expected every financial year and how each is paid — drives the FY bills tracker
+   * on the property Overview. Unset/null = defaults (see defaultBillSchedule in fyBillTracker.ts). */
+  billSchedule?: BillScheduleLine[] | null;
+}
+
+export type BillScheduleType = BillType | "Rent";
+/** expected = track it; not_applicable = this property never has it; not_taken = e.g. no
+ * insurance policy taken out — both still count as "reviewed" on the tracker. */
+export type BillScheduleStatus = "expected" | "not_applicable" | "not_taken";
+export type BillScheduleFrequency = "Annual" | "Quarterly" | "Monthly";
+export interface BillScheduleLine {
+  type: BillScheduleType;
+  status: BillScheduleStatus;
+  frequency: BillScheduleFrequency;
+  /** Roughly what this costs (or earns, for Rent) per financial year — optional. */
+  expectedAmount?: number;
 }
 
 /** One dwelling on a multi-dwelling title — see Property.dwellingConfiguration/units. Its own

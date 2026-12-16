@@ -463,6 +463,7 @@ function PropertyAssetPage() {
             tenants={tenants}
             assets={state.assets}
             entities={state.entities}
+            showFyBills
           />
         )}
         {section === "summary" && (
