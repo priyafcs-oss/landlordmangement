@@ -63,8 +63,7 @@ export function matchStatementLines(lines: PostedLine[], posted: PostedLine[]): 
 
 /** The statement's lines that never made it into the ledger. */
 export function missingStatementLines(payload: RentLedgerProposalPayload, posted: PostedFromStatement): MissingLine[] {
-  const tx = payload.transactions ?? [];
-  const ex = payload.expenseLines ?? [];
+  const { transactions: tx, expenseLines: ex } = signStatementRefunds(payload.transactions ?? [], payload.expenseLines ?? []);
   const txDone = matchStatementLines(tx, posted.in);
   const exDone = matchStatementLines(ex, posted.out);
   return [
@@ -101,9 +100,10 @@ export function statementDiscrepancy(
     const recordedNet = postedIn - postedOut + (payload.openingBalance ?? 0) - (payload.closingBalance ?? 0);
     if (Math.abs(recordedNet - payload.netToOwner) <= 0.01) return null;
   }
+  const signed = signStatementRefunds(payload.transactions ?? [], payload.expenseLines ?? []);
   return {
-    statedIn: (payload.transactions ?? []).reduce((s, t) => s + t.amount, 0),
-    statedOut: (payload.expenseLines ?? []).reduce((s, e) => s + e.amount, 0),
+    statedIn: signed.transactions.reduce((s, t) => s + t.amount, 0),
+    statedOut: signed.expenseLines.reduce((s, e) => s + e.amount, 0),
     postedIn,
     postedOut,
     missing,
@@ -170,4 +170,38 @@ export function findStatementGaps(
     gaps.push({ from: addDaysISO(coveredTo, 1), to: today, trailing: true });
   }
   return gaps;
+}
+
+/** An income-section line that is money going BACK to the tenant, not rent received: "Refund Rent -
+ * Paid to 03/12/2025", "Rent refund", "Reversal of rent", a dishonoured payment. Only rent-type
+ * wording counts — a refund the agent RECEIVED (a council overpayment refunded to the owner) is
+ * genuine money in and stays positive. */
+export function isRefundIncomeLine(description: string | undefined): boolean {
+  const d = (description ?? "").toLowerCase();
+  if (/\b(dishono(u)?red|reversal|reversed|chargeback)\b/.test(d)) return true;
+  return /\brefund(ed)?\b/.test(d) && /\b(rent|bond|payment)\b/.test(d);
+}
+
+/** A deduction-section line that hands money BACK to the owner — "Refund of Management Fee",
+ * "Fee reversal", "Letting fee credit" — so it reduces the deductions instead of adding to them. */
+export function isRefundDeductionLine(description: string | undefined): boolean {
+  return /\b(refund(ed)?|reversal|reversed|credit(ed)? back|rebate)\b/i.test(description ?? "");
+}
+
+/** Statement lines with refunds signed negative. The statement reader has always been told to give
+ * positive amounts, so a refund arrived as "+$1,350" and was added as rent received (or a refunded
+ * fee as one more fee). Whatever sign it arrives with, a refund line comes out negative; every
+ * other line is left exactly as read. */
+export function signStatementRefunds<
+  T extends { amount: number; description?: string },
+  E extends { amount: number; description?: string; vendor?: string },
+>(transactions: T[], expenseLines: E[]): { transactions: T[]; expenseLines: E[] } {
+  return {
+    transactions: transactions.map((t) =>
+      isRefundIncomeLine(t.description) ? { ...t, amount: -Math.abs(t.amount) } : t,
+    ),
+    expenseLines: expenseLines.map((e) =>
+      isRefundDeductionLine(e.description) ? { ...e, amount: -Math.abs(e.amount) } : e,
+    ),
+  };
 }

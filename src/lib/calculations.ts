@@ -913,7 +913,7 @@ export function buildActivityFeed(
   };
 
   for (const e of state.expenses) {
-    if (!e.date || e.date > today || !(e.cost > 0)) continue;
+    if (!e.date || e.date > today || !e.cost) continue;
     const income = e.direction === "Income";
     items.push({
       id: `exp_${e.id}`,
@@ -924,12 +924,12 @@ export function buildActivityFeed(
   }
 
   for (const entry of state.ledger) {
-    if (!(entry.credit > 0) || !entry.date || entry.date > today) continue;
+    if (!entry.credit || !entry.date || entry.date > today) continue;
     const tenant = state.tenants.find((t) => t.id === entry.tenantId);
     items.push({
       id: `ledg_${entry.id}`,
       date: entry.date,
-      label: `Rent received${tenant ? ` · ${tenant.name}` : ""}${propSuffix(tenant?.propertyId)}`,
+      label: `${entry.credit < 0 ? "Rent refunded" : "Rent received"}${tenant ? ` · ${tenant.name}` : ""}${propSuffix(tenant?.propertyId)}`,
       amount: entry.credit,
     });
   }

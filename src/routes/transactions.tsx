@@ -249,7 +249,8 @@ export function LedgerTab({
 
   const allRows: TxRow[] = [
     ...state.ledger
-      .filter((e) => e.credit > 0)
+      // Non-zero: a rent refund off an agent statement is a negative credit and belongs here too.
+      .filter((e) => e.credit !== 0)
       .map((e) => {
         const tenant = state.tenants.find((t) => t.id === e.tenantId);
         return {

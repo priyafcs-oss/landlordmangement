@@ -344,6 +344,8 @@ const dayNum = (iso: string) => Math.round(Date.parse(iso.slice(0, 10) + "T00:00
  * a $300 payment at $85.71/day covers 3.5 days). */
 interface RentSpan {
   entry: LedgerEntry;
+  /** What this payment still counts for — its credit, less any later refund netted against it. */
+  amount: number;
   from: number;
   to: number;
   /** Days before this (the lease start) never count — working back from the paid-up date, money
@@ -360,10 +362,13 @@ interface RentSpan {
 export function rentSpans(payments: LedgerEntry[], tenants: Tenant[]): RentSpan[] {
   const out: RentSpan[] = [];
   const byTenant = new Map<string, LedgerEntry[]>();
+  const net = netRentRefunds(payments);
   for (const e of payments) {
+    const amount = net.get(e) ?? 0;
+    if (!(amount > 0.005)) continue;
     const cover = rentCoverage(e);
     if (cover) {
-      out.push({ entry: e, from: dayNum(cover.start), to: dayNum(cover.end) + 1 });
+      out.push({ entry: e, amount, from: dayNum(cover.start), to: dayNum(cover.end) + 1 });
       continue;
     }
     byTenant.set(e.tenantId, [...(byTenant.get(e.tenantId) ?? []), e]);
@@ -372,7 +377,7 @@ export function rentSpans(payments: LedgerEntry[], tenants: Tenant[]): RentSpan[
     const t = tenants.find((x) => x.id === tenantId);
     const daily = t ? rentPerPeriod(t.rentAmount || 0, t.rentFrequency, "Yearly") / 365 : 0;
     if (!t?.paidUpToDate || !(daily > 0)) {
-      for (const e of list) out.push({ entry: e, from: dayNum(e.date), to: dayNum(e.date) + 1 });
+      for (const e of list) out.push({ entry: e, amount: net.get(e) ?? e.credit, from: dayNum(e.date), to: dayNum(e.date) + 1 });
       continue;
     }
     let to = dayNum(t.paidUpToDate) + 1;
@@ -381,9 +386,36 @@ export function rentSpans(payments: LedgerEntry[], tenants: Tenant[]): RentSpan[
       a.date !== b.date ? (a.date < b.date ? 1 : -1) : (a.created_at ?? "") < (b.created_at ?? "") ? 1 : -1,
     );
     for (const e of newestFirst) {
-      const from = to - e.credit / daily;
-      out.push({ entry: e, from, to, floor });
+      const amount = net.get(e) ?? e.credit;
+      const from = to - amount / daily;
+      out.push({ entry: e, amount, from, to, floor });
       to = from;
+    }
+  }
+  return out;
+}
+
+/** Each rent payment's amount once refunds are taken off. A refund (a negative credit — "Refund
+ * Rent" on an agent statement) cancels the tenant's latest payments on or before it, newest first:
+ * a tenant who paid $1,350 and had it refunded the same day counts for nothing, rather than the
+ * tracker showing the rent as received. Refund entries themselves come back as 0. */
+function netRentRefunds(payments: LedgerEntry[]): Map<LedgerEntry, number> {
+  const out = new Map<LedgerEntry, number>();
+  for (const e of payments) out.set(e, Math.max(0, e.credit));
+  const newestFirst = [...payments].sort((a, b) =>
+    a.date !== b.date ? (a.date < b.date ? 1 : -1) : (a.created_at ?? "") < (b.created_at ?? "") ? 1 : -1,
+  );
+  for (const refund of payments) {
+    let left = -refund.credit;
+    if (!(left > 0)) continue;
+    for (const e of newestFirst) {
+      if (left <= 0.005) break;
+      if (e.tenantId !== refund.tenantId || e.date > refund.date) continue;
+      const have = out.get(e) ?? 0;
+      if (have <= 0) continue;
+      const take = Math.min(have, left);
+      out.set(e, have - take);
+      left -= take;
     }
   }
   return out;
@@ -394,7 +426,7 @@ function spanShareIn(sp: RentSpan, start: string, end: string): number {
   const lo = Math.max(sp.from, sp.floor ?? -Infinity, dayNum(start));
   const hi = Math.min(sp.to, dayNum(end) + 1);
   if (hi <= lo) return 0;
-  return sp.entry.credit * ((hi - lo) / (sp.to - sp.from));
+  return sp.amount * ((hi - lo) / (sp.to - sp.from));
 }
 
 function rentRow(fy: string, ledger: LedgerEntry[], periods: TenancyPeriod[], today: string): TrackerSlot[] {

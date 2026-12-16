@@ -23,6 +23,7 @@ import {
   statementDiscrepancy,
   type PostedFromStatement,
   type StatementGap,
+  signStatementRefunds,
 } from "@/lib/statementReconcile";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -733,7 +734,13 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   const { state, addLedger, addExpense, addInvoice, findOrCreateProvider, markBillPaid, markProposalApplied } = useStore();
   const payload = proposal.payload as RentLedgerProposalPayload;
   const [propertyId, setPropertyId] = useState(proposal.propertyId ?? "");
-  const expenseLines = payload.expenseLines ?? [];
+  // Refund lines ("Refund Rent…", "Refund of Management Fee…") signed negative — money back to the
+  // tenant comes off rent received, a refunded fee comes off the deductions. Every per-row check
+  // below (already posted, duplicates) works from these signed lines.
+  const { transactions: statementTx, expenseLines } = useMemo(
+    () => signStatementRefunds(payload.transactions, payload.expenseLines ?? []),
+    [payload],
+  );
 
   // The AI extraction is a starting point, not gospel — a line can land in the wrong section
   // (a tenant-paid recharge parsed as a deduction instead of income, or vice versa), have a wrong
@@ -742,7 +749,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   // initial per-row state below (tenant assignment, included flags) keyed to the original order.
   type TxRow = RentLedgerProposalPayload["transactions"][number];
   type ExpRow = NonNullable<RentLedgerProposalPayload["expenseLines"]>[number];
-  const [txRows, setTxRows] = useState<TxRow[]>(() => payload.transactions.map((t) => ({ ...t })));
+  const [txRows, setTxRows] = useState<TxRow[]>(() => statementTx.map((t) => ({ ...t })));
   const [expRows, setExpRows] = useState<ExpRow[]>(() => expenseLines.map((e) => ({ ...e })));
   const updateTxRow = (i: number, patch: Partial<TxRow>) => setTxRows((rows) => rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const updateExpRow = (i: number, patch: Partial<ExpRow>) => setExpRows((rows) => rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -757,7 +764,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   // every transaction's own tenantName — not just the top-level field, since that's often left
   // blank on statements the AI didn't extract an overall name for (not only changeover ones), even
   // though individual lines still carry a real name that may not match who's currently on file.
-  const unmatchedStatementTenantName = [payload.tenantName, ...payload.transactions.map((t) => t.tenantName)]
+  const unmatchedStatementTenantName = [payload.tenantName, ...statementTx.map((t) => t.tenantName)]
     .filter((n): n is string => !!n)
     .find((n) => !nameMatchesExistingTenant(n));
 
@@ -777,7 +784,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   };
 
   const [txTenantIds, setTxTenantIds] = useState<string[]>(() =>
-    payload.transactions.map((tx) => defaultTenantFor(tx.tenantName)),
+    statementTx.map((tx) => defaultTenantFor(tx.tenantName)),
   );
   // Keyed off the sourceFileName's own posting history, NOT this proposal's own status — a
   // "Re-parse document" creates a brand-new PENDING proposal for the very same file, and that
@@ -793,7 +800,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
         .filter((l) => l.source === "agent_statement" && l.sourceFileName === proposal.sourceFileName)
         .map((l) => ({ amount: l.credit, date: l.date }))
     : [];
-  const alreadyPostedTx = matchStatementLines(payload.transactions, postedTxForThisStatement);
+  const alreadyPostedTx = matchStatementLines(statementTx, postedTxForThisStatement);
   // Records already accounted for line by line above must not count as "duplicates" of this same
   // statement's other lines — a statement with two identical fees (2 × $38 on one date) otherwise
   // had its unrecorded second fee flagged as a duplicate of its own recorded twin and left unticked.
@@ -806,7 +813,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   // Rows that already look like a duplicate of a ledger entry that exists at mount time start
   // unchecked, so the landlord has to actively opt back in rather than silently re-posting them.
   const [included, setIncluded] = useState<boolean[]>(() =>
-    payload.transactions.map((tx, i) => {
+    statementTx.map((tx, i) => {
       if (alreadyPostedTx[i]) return false;
       const tId = defaultTenantFor(tx.tenantName);
       return tId ? !findDuplicateLedgerEntry(ledgerOutsideStatement, { tenantId: tId, amount: tx.amount, date: tx.date }) : true;
@@ -851,7 +858,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   // single-tenant case) — left "shared" whenever more than one tenant is actually involved, since
   // which tenant (if any) a given fee line relates to isn't something to guess at.
   const soleTxTenant = (() => {
-    const ids = new Set(payload.transactions.map((tx) => defaultTenantFor(tx.tenantName)).filter(Boolean));
+    const ids = new Set(statementTx.map((tx) => defaultTenantFor(tx.tenantName)).filter(Boolean));
     return ids.size === 1 ? [...ids][0] : SHARED_EXPENSE_TENANT;
   })();
   // Each line first tries its OWN extracted tenantName (a statement covering multiple dwellings —
@@ -1214,6 +1221,14 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
                   onChange={(e) => updateTxRow(i, { amount: Number(e.target.value) })}
                   className="h-6 w-20 shrink-0 text-xs"
                 />
+                {tx.amount < 0 && (
+                  <span
+                    className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                    title="Money paid back to the tenant — taken off rent received and off their account (paid-up date moves back)"
+                  >
+                    Refund
+                  </span>
+                )}
                 <Input
                   value={tx.description}
                   onChange={(e) => updateTxRow(i, { description: e.target.value })}
@@ -1308,6 +1323,14 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
                   onChange={(ev) => updateExpRow(i, { amount: Number(ev.target.value) })}
                   className="h-6 w-20 shrink-0 text-xs"
                 />
+                {e.amount < 0 && (
+                  <span
+                    className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                    title="Refunded to you — saved as a negative expense, so it reduces this category's deductions"
+                  >
+                    Refund
+                  </span>
+                )}
                 <Input
                   value={e.vendor}
                   onChange={(ev) => updateExpRow(i, { vendor: ev.target.value })}
@@ -7437,7 +7460,8 @@ function buildPostedTotalsByStatement(
   const tenantIdsAtProperty = new Set(tenants.filter((t) => t.propertyId === propertyId).map((t) => t.id));
   const map = new Map<string, PostedFromStatement>();
   const add = (name: string | null | undefined, kind: "in" | "out", amount: number, date: string) => {
-    if (!name || !(amount > 0)) return;
+    // Non-zero, not just positive: a refund is posted negative (see signStatementRefunds).
+    if (!name || !amount) return;
     const cur = map.get(name) ?? { in: [], out: [] };
     cur[kind].push({ amount, date });
     map.set(name, cur);
@@ -8021,8 +8045,10 @@ function OwnerLedgerSection({
     for (const r of rows) {
       if (!r.sourceFileName) continue;
       const cur = map.get(r.sourceFileName) ?? { in: [], out: [] };
-      if (r.moneyIn > 0) cur.in.push({ amount: r.moneyIn, date: r.date });
-      if (r.moneyOut > 0) cur.out.push({ amount: r.moneyOut, date: r.date });
+      // Refunds post as negatives (a rent refund, a refunded fee) — kept so they match the
+      // statement's own signed refund lines.
+      if (r.moneyIn !== 0) cur.in.push({ amount: r.moneyIn, date: r.date });
+      if (r.moneyOut !== 0) cur.out.push({ amount: r.moneyOut, date: r.date });
       map.set(r.sourceFileName, cur);
     }
     return map;
@@ -8110,8 +8136,8 @@ function OwnerLedgerSection({
           "—"
         )}
       </td>
-      <td className="px-3 py-2 whitespace-nowrap text-right text-emerald-700">{r.moneyIn > 0 ? `+${fmtCurrency(r.moneyIn)}` : "—"}</td>
-      <td className="px-3 py-2 whitespace-nowrap text-right text-destructive">{r.moneyOut > 0 ? `−${fmtCurrency(r.moneyOut)}` : "—"}</td>
+      <td className="px-3 py-2 whitespace-nowrap text-right text-emerald-700">{r.moneyIn > 0 ? `+${fmtCurrency(r.moneyIn)}` : r.moneyIn < 0 ? `−${fmtCurrency(-r.moneyIn)} refund` : "—"}</td>
+      <td className="px-3 py-2 whitespace-nowrap text-right text-destructive">{r.moneyOut > 0 ? `−${fmtCurrency(r.moneyOut)}` : r.moneyOut < 0 ? `+${fmtCurrency(-r.moneyOut)} refund` : "—"}</td>
       <td className="px-3 py-2 whitespace-nowrap text-right font-medium">{fmtCurrency(r.balance)}</td>
       <td className="min-w-0 max-w-[180px] px-3 py-2">
         {r.invoiceFileData ? (
