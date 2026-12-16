@@ -38,6 +38,7 @@ import type {
   PropertyNote,
   ProviderDocument,
   PersonalDocument,
+  Reminder,
   ExpenseCategory,
 } from "./types";
 import {
@@ -162,6 +163,7 @@ const empty: AppState = {
   propertyNotes: [],
   providerDocuments: [],
   personalDocuments: [],
+  reminders: [],
   aiConfig: defaultAi,
   landlordProfile: defaultProfile,
   bills: [],
@@ -187,6 +189,9 @@ export interface FindOrCreateProviderOptions {
 interface StoreCtx {
   state: AppState;
   loading: boolean;
+  /** True once a database load has succeeded this session (unlike `loading`, which is false
+   * immediately when a cached copy exists) — for one-off work that must not race the first load. */
+  synced: boolean;
   refresh: () => Promise<void>;
   /** Re-fetches a single row (by TABLES key + id) and merges it into that table's array in
    * state — replaces it if present, appends it if new. Use after a server-side action (e.g. an
@@ -346,6 +351,12 @@ interface StoreCtx {
   updatePersonalDocument: (id: string, d: Partial<PersonalDocument>) => void;
   deletePersonalDocument: (id: string) => void;
 
+  addReminder: (r: Omit<Reminder, "id">) => void;
+  updateReminder: (id: string, r: Partial<Reminder>) => void;
+  deleteReminder: (id: string) => void;
+  /** Records done/dismissed on an invoice-derived reminder, creating its row on first use. */
+  setInvoiceReminder: (invoiceId: string, patch: Pick<Partial<Reminder>, "completed" | "dismissed">) => void;
+
   addMaintenanceRequest: (m: Omit<MaintenanceRequest, "id" | "createdAt" | "status">) => Promise<void>;
   updateMaintenanceRequest: (id: string, m: Partial<MaintenanceRequest>) => void;
   deleteMaintenanceRequest: (id: string) => void;
@@ -438,6 +449,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return cached ? { ...empty, ...cached } : empty;
   });
   const [loading, setLoading] = useState(() => loadCache() === null);
+  const [synced, setSynced] = useState(false);
 
   const refresh = async () => {
     try {
@@ -475,6 +487,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         emailInboxLog,
         settings,
         personalDocuments,
+        reminders,
       ] = await Promise.all([
         selectAll<Property>(TABLES.properties),
         selectAll<Tenant>(TABLES.tenants),
@@ -509,6 +522,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         selectAll<EmailInboxLogEntry>(TABLES.emailInboxLog),
         loadSettings(),
         selectAll<PersonalDocument>(TABLES.personalDocuments),
+        selectAll<Reminder>(TABLES.reminders),
       ]);
       // Units predating PropertyUnit.id (added for dwelling-scoped tenancies/expenses) load with
       // no id — backfilled here AND written straight back to the DB so every consumer always sees
@@ -562,6 +576,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         propertyNotes,
         providerDocuments,
         personalDocuments,
+        reminders,
         bills,
         aiProposals,
         emailInboxLog,
@@ -574,6 +589,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       setState(next);
       saveCache(next);
+      setSynced(true);
     } catch (e) {
       // selectAll swallows per-table errors and returns [], so this only fires on something more
       // fundamental (network down, Supabase misconfigured) — surfaced here since a silent failure
@@ -675,6 +691,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value: StoreCtx = {
     state,
     loading,
+    synced,
     refresh,
     refreshOne,
     removeOne,
@@ -1499,6 +1516,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         personalDocuments: s.personalDocuments.map((d) => (d.id === id ? { ...d, ...patch } : d)),
       }));
     },
+    addReminder: (r) => {
+      const row: Reminder = { ...r, id: uid("rem") };
+      void upsertRow(TABLES.reminders, row as unknown as Record<string, unknown>);
+      set((s) => ({ ...s, reminders: [row, ...s.reminders] }));
+    },
+    updateReminder: (id, patch) => {
+      void updateRow(TABLES.reminders, id, patch as Record<string, unknown>);
+      set((s) => ({ ...s, reminders: s.reminders.map((r) => (r.id === id ? { ...r, ...patch } : r)) }));
+    },
+    deleteReminder: (id) => {
+      void deleteRow(TABLES.reminders, id);
+      set((s) => ({ ...s, reminders: s.reminders.filter((r) => r.id !== id) }));
+    },
+    setInvoiceReminder: (invoiceId, patch) =>
+      set((s) => {
+        const existing = s.reminders.find((r) => r.invoiceId === invoiceId);
+        const row: Reminder = existing
+          ? { ...existing, ...patch }
+          : { id: uid("rem"), source: "invoice", title: "", invoiceId, completed: false, dismissed: false, ...patch };
+        void upsertRow(TABLES.reminders, row as unknown as Record<string, unknown>);
+        return {
+          ...s,
+          reminders: existing ? s.reminders.map((r) => (r.id === row.id ? row : r)) : [row, ...s.reminders],
+        };
+      }),
     deletePersonalDocument: (id) => {
       void deleteRow(TABLES.personalDocuments, id);
       set((s) => ({ ...s, personalDocuments: s.personalDocuments.filter((d) => d.id !== id) }));

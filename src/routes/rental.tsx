@@ -52,7 +52,7 @@ import { useAiExtraction } from "@/lib/useAiExtraction";
 import { emailTenant, rentReceivedEmail, ledgerEmail } from "@/lib/tenantEmails";
 import { formatMonthLabel } from "@/lib/format";
 import { PropertyOptions } from "@/components/PropertyOptions";
-import { getDashboardReminder, setDashboardReminderCompleted, upsertInvoiceReminder } from "@/lib/dashboardReminders";
+import { buildReminderViews } from "@/lib/dashboardReminders";
 
 export const Route = createFileRoute("/rental")({
   head: () => ({
@@ -659,7 +659,7 @@ function LedgerTotalsFooter({ debit, credit }: { debit: number; credit: number }
 }
 
 function TenantLedgerCard({ tenant }: { tenant: Tenant }) {
-  const { state, addLedger, deleteLedger, deleteInvoice } = useStore();
+  const { state, addLedger, deleteLedger, deleteInvoice, setInvoiceReminder } = useStore();
   const { rows, total, overdue, outstandingRent, outstandingInvoices, nextDue } = buildTenantLedger(
     tenant,
     state.ledger,
@@ -671,16 +671,6 @@ function TenantLedgerCard({ tenant }: { tenant: Tenant }) {
   const [paymentDescription, setPaymentDescription] = useState("");
   const [fy, setFy] = useState<string>("all");
   const [groupBy, setGroupBy] = useState<"none" | "month" | "fy">("month");
-  const rechargeReminderState = useMemo(
-    () =>
-      state.invoices
-        .filter((invoice) => invoice.tenantId === tenant.id)
-        .map((invoice) => ({
-          invoice,
-          reminder: upsertInvoiceReminder(invoice, tenant, tenant.propertyId),
-        })),
-    [state.invoices, tenant.id, tenant.propertyId],
-  );
 
   const propertyAddress = tenant.unitAddress || state.properties.find((p) => p.id === tenant.propertyId)?.address || "";
   // Derived live from the whole account (payments less invoices/charges), not the persisted copy.
@@ -690,14 +680,16 @@ function TenantLedgerCard({ tenant }: { tenant: Tenant }) {
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))[0];
 
   const fyOptions = useMemo(() => buildFyOptions(5), []);
-  const rechargeReminders = useMemo(
-    () =>
-      rechargeReminderState
-        .filter(({ reminder }) => !reminder.completed)
-        .map(({ invoice }) => invoice)
-        .sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1)),
-    [rechargeReminderState],
-  );
+  // Open invoice reminders for this tenant — same source as the Dashboard board (database-backed,
+  // closed automatically once the invoice is paid), so "Mark done" here shows there too.
+  const rechargeReminders = useMemo(() => {
+    const open = new Set(
+      buildReminderViews(state)
+        .filter((r) => r.kind === "invoice" && r.tenantId === tenant.id && !r.completed)
+        .map((r) => r.id),
+    );
+    return state.invoices.filter((i) => open.has(i.id)).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1));
+  }, [state.reminders, state.tenants, state.ledger, state.invoices, state.rentChanges, tenant.id]);
 
   // Filtering/grouping only affects what's displayed/exported — arrears Stats above always
   // reflect the tenant's full unfiltered history.
@@ -861,7 +853,7 @@ function TenantLedgerCard({ tenant }: { tenant: Tenant }) {
                     size="sm"
                     variant="outline"
                     className="h-7 px-2"
-                    onClick={() => setDashboardReminderCompleted(invoice.id, true)}
+                    onClick={() => setInvoiceReminder(invoice.id, { completed: true })}
                   >
                     Mark done
                   </Button>

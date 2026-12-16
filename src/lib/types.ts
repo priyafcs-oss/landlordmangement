@@ -873,6 +873,22 @@ export interface ProviderDocument {
   expiryDate?: string;
 }
 
+/** A dashboard reminder row — see supabase/migrations/20261216130000_reminders.sql. Manual
+ * reminders are whole rows; an invoice reminder is derived from its TenantInvoice and only gets a
+ * row (carrying completed/dismissed) once the landlord acts on it. */
+export interface Reminder {
+  id: string;
+  created_at?: string;
+  source: "manual" | "invoice";
+  title: string;
+  propertyId?: string | null;
+  tenantId?: string | null;
+  dueDate?: string | null;
+  invoiceId?: string | null;
+  completed: boolean;
+  dismissed: boolean;
+}
+
 /** Common Australian individual-return categories for personal tax paperwork. */
 export const PERSONAL_DOCUMENT_CATEGORIES = [
   "Donation / gift receipt",
@@ -1529,6 +1545,7 @@ export interface AppState {
   propertyNotes: PropertyNote[];
   providerDocuments: ProviderDocument[];
   personalDocuments: PersonalDocument[];
+  reminders: Reminder[];
   aiConfig: AiConfig;
   landlordProfile: LandlordProfile;
   bills: PropertyBill[];

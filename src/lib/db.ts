@@ -36,6 +36,7 @@ export const TABLES = {
   propertyNotes: "property_notes",
   providerDocuments: "provider_documents",
   personalDocuments: "personal_documents",
+  reminders: "reminders",
 } as const;
 
 export const SETTINGS_TABLE = "app_settings";
