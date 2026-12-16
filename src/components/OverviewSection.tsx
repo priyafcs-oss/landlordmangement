@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { loadDashboardReminders, saveDashboardReminders, type DashboardReminder } from "@/lib/dashboardReminders";
+import { buildReminderViews, useImportLegacyReminders, type ReminderView } from "@/lib/dashboardReminders";
+import { useStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -660,69 +661,55 @@ export function OverviewSection({
   );
 }
 
-type DashboardReminder = {
-  id: string;
-  title: string;
-  propertyId?: string;
-  tenantId?: string;
-  dueDate?: string;
-  completed: boolean;
-  createdAt: string;
-};
-
 function ReminderBoard({ properties, tenants }: { properties: Property[]; tenants: Tenant[] }) {
+  const { state, addReminder, updateReminder, deleteReminder, setInvoiceReminder } = useStore();
+  useImportLegacyReminders();
   const [filter, setFilter] = useState<"open" | "completed" | "all">("open");
   const [draft, setDraft] = useState({ title: "", propertyId: "", tenantId: "", dueDate: todayISO() });
-  const [items, setItems] = useState<DashboardReminder[]>(() => loadDashboardReminders());
-
-  useEffect(() => {
-    saveDashboardReminders(items);
-  }, [items]);
 
   const propertyLabelMap = useMemo(() => new Map(properties.map((p) => [p.id, p.address])), [properties]);
   const tenantLabelMap = useMemo(() => new Map(tenants.map((t) => [t.id, t.name])), [tenants]);
 
-  useEffect(() => {
-    const nextItems = loadDashboardReminders();
-    if (nextItems.length !== items.length || nextItems.some((item, idx) => item.id !== items[idx]?.id)) {
-      setItems(nextItems);
-    }
-  }, [items]);
-
+  const allItems = useMemo(
+    () => buildReminderViews(state),
+    [state.reminders, state.tenants, state.ledger, state.invoices, state.rentChanges],
+  );
   const visibleItems = useMemo(
     () =>
-      [...items]
+      allItems
         .filter((item) => (filter === "open" ? !item.completed : filter === "completed" ? item.completed : true))
         .sort((a, b) => {
-          const aDate = a.dueDate ?? "9999-12-31";
-          const bDate = b.dueDate ?? "9999-12-31";
           if (a.completed !== b.completed) return Number(a.completed) - Number(b.completed);
-          return aDate.localeCompare(bDate);
+          return (a.dueDate ?? "9999-12-31").localeCompare(b.dueDate ?? "9999-12-31");
         }),
-    [filter, items],
+    [filter, allItems],
   );
 
-  const addReminder = () => {
+  const addManual = () => {
     if (!draft.title.trim()) return;
-    const next: DashboardReminder = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    addReminder({
+      source: "manual",
       title: draft.title.trim(),
-      propertyId: draft.propertyId || undefined,
-      tenantId: draft.tenantId || undefined,
-      dueDate: draft.dueDate || undefined,
+      propertyId: draft.propertyId || null,
+      tenantId: draft.tenantId || null,
+      dueDate: draft.dueDate || null,
+      invoiceId: null,
       completed: false,
-      createdAt: new Date().toISOString(),
-    };
-    setItems((prev) => [next, ...prev]);
+      dismissed: false,
+    });
     setDraft({ title: "", propertyId: "", tenantId: "", dueDate: todayISO() });
   };
 
-  const toggleReminder = (id: string) => {
-    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, completed: !item.completed } : item)));
+  const toggle = (item: ReminderView) => {
+    if (item.kind === "manual") updateReminder(item.id, { completed: !item.completed });
+    else setInvoiceReminder(item.id, { completed: !item.completed });
   };
 
-  const deleteReminder = (id: string) => {
-    setItems((prev) => prev.filter((item) => item.id !== id));
+  const remove = (item: ReminderView) => {
+    // An invoice reminder is dismissed, not deleted — the invoice itself (a real charge on the
+    // tenant's account) stays; only the reminder stops showing, for good.
+    if (item.kind === "manual") deleteReminder(item.id);
+    else setInvoiceReminder(item.id, { dismissed: true });
   };
 
   return (
@@ -785,7 +772,7 @@ function ReminderBoard({ properties, tenants }: { properties: Property[]; tenant
             />
           </div>
           <div className="flex justify-end">
-            <Button size="sm" onClick={addReminder}>Add reminder</Button>
+            <Button size="sm" onClick={addManual}>Add reminder</Button>
           </div>
         </div>
 
@@ -795,13 +782,22 @@ function ReminderBoard({ properties, tenants }: { properties: Property[]; tenant
           <div className="space-y-2">
             {visibleItems.map((item) => (
               <div
-                key={item.id}
+                key={item.key}
                 className={`flex items-start justify-between gap-2 rounded border p-2 text-xs ${item.completed ? "bg-muted/50 opacity-70" : "bg-background"}`}
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className={`font-medium ${item.completed ? "line-through" : ""}`}>{item.title}</span>
-                    {item.completed ? <Badge variant="secondary">Done</Badge> : <Badge variant="outline">Open</Badge>}
+                    {item.paid ? (
+                      <Badge variant="secondary">Paid</Badge>
+                    ) : item.completed ? (
+                      <Badge variant="secondary">Done</Badge>
+                    ) : (
+                      <Badge variant="outline">Open</Badge>
+                    )}
+                    {item.kind === "invoice" && item.amount != null && (
+                      <span className="text-muted-foreground">{fmtCurrency(item.amount)} invoice</span>
+                    )}
                   </div>
                   <div className="mt-1 text-muted-foreground">
                     {item.propertyId ? propertyLabelMap.get(item.propertyId) ?? "Property" : "No property"}
@@ -810,11 +806,19 @@ function ReminderBoard({ properties, tenants }: { properties: Property[]; tenant
                   {item.dueDate && <div className="mt-1 text-muted-foreground">Due {formatDateWithWeekday(item.dueDate)}</div>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  <Button size="sm" variant="outline" className="h-7 px-2" onClick={() => toggleReminder(item.id)}>
-                    {item.completed ? "Re-open" : "Done"}
-                  </Button>
-                  <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => deleteReminder(item.id)}>
-                    Delete
+                  {!item.paid && (
+                    <Button size="sm" variant="outline" className="h-7 px-2" onClick={() => toggle(item)}>
+                      {item.completed ? "Re-open" : "Done"}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2"
+                    title={item.kind === "invoice" ? "Hide this reminder — the invoice itself is kept" : undefined}
+                    onClick={() => remove(item)}
+                  >
+                    {item.kind === "invoice" ? "Dismiss" : "Delete"}
                   </Button>
                 </div>
               </div>

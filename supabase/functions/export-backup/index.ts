@@ -42,6 +42,7 @@ const TABLES = [
   "property_notes",
   "provider_documents",
   "personal_documents",
+  "reminders",
   "app_settings",
 ];
 
