@@ -16,6 +16,7 @@ import { StoreProvider } from "@/lib/store";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/AppSidebar";
 import { AppHeader } from "@/components/AppHeader";
+import { AiAssistantPanel } from "@/components/AiAssistantPanel";
 import { MobileBottomNav } from "@/components/MobileBottomNav";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthGate } from "@/components/AuthGate";
@@ -167,6 +168,8 @@ function RootComponent() {
             </SidebarInset>
             <MobileBottomNav />
           </SidebarProvider>
+          {/* "Ask AI" from anywhere (mismatches, warnings, error toasts) opens this. */}
+          <AiAssistantPanel />
         </StoreProvider>
       </AuthGate>
       {/* mobileOffset lifts toasts above MobileBottomNav on phones. */}

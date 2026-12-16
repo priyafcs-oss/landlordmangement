@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { askAi, canAskAi } from "@/lib/askAi";
 
 /**
  * Ids of ERROR toasts currently on screen — the only kind that persists indefinitely (see
@@ -18,8 +19,24 @@ const openErrorToastIds = new Set<string | number>();
 
 const originalError = toast.error;
 toast.error = ((message: Parameters<typeof toast.error>[0], opts?: Parameters<typeof toast.error>[1]) => {
+  // Every error gets an "Ask AI" button (unless it already has its own action, or is itself about
+  // the AI) — opens the AI Assistant with the error and the page it happened on.
+  const text = typeof message === "string" ? message : "";
+  const offerAi = !!text && !opts?.action && canAskAi() && !/AI|rate limit/i.test(text);
   const id = originalError(message, {
     duration: Infinity,
+    ...(offerAi
+      ? {
+          action: {
+            label: "Ask AI",
+            onClick: () =>
+              askAi({
+                question: `I got this error: "${text}". Why did it happen, and what should I do?`,
+                about: { error: text, page: typeof window !== "undefined" ? window.location.pathname : undefined },
+              }),
+          },
+        }
+      : {}),
     ...opts,
     onDismiss: (t) => {
       openErrorToastIds.delete(t.id);

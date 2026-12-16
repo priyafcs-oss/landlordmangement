@@ -97,6 +97,7 @@ import { emailTenant, leaseEmail } from "@/lib/tenantEmails";
 import { fmtCompactCurrency, fmtCurrencyWhole, propertyLabel } from "@/lib/format";
 import { PropertyOptions } from "@/components/PropertyOptions";
 import { DwellingSelect } from "@/components/DwellingSelect";
+import { AskAiButton } from "@/components/AiAssistantPanel";
 
 
 interface DomainSuggestResult {
@@ -1475,6 +1476,24 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
                 {Math.abs(reconciledNet - payload.netToOwner) < 0.01 ? " ✓ matches" : " — doesn't match, check inclusions"}
               </span>
             )}
+            {payload.netToOwner !== undefined && Math.abs(reconciledNet - payload.netToOwner) >= 0.01 && (
+              <AskAiButton
+                question={`This agent statement doesn't balance: my review adds up to ${fmtCurrency(reconciledNet)} but the statement says ${fmtCurrency(payload.netToOwner)}. Why, and what should I change before approving it?`}
+                about={{
+                  screen: "Agent statement review (pending approval)",
+                  statementFile: proposal.sourceFileName,
+                  propertyId,
+                  netToOwnerOnStatement: payload.netToOwner,
+                  openingBalance: payload.openingBalance,
+                  closingBalance: payload.closingBalance,
+                  myIncomeTotal: includedIncome,
+                  myDeductionsTotal: includedExpenses,
+                  myExpectedPayout: reconciledNet,
+                  incomeLines: txRows.map((t, i) => ({ ...t, included: included[i] })),
+                  deductionLines: expRows.map((e, i) => ({ ...e, included: expensesIncluded[i] })),
+                }}
+              />
+            )}
           </div>
         </div>
 
@@ -1567,6 +1586,13 @@ export function FeeCheckRow({ result }: { result: FeeCheckResult }) {
       {/* Lets the landlord check the AI's own arithmetic against the agreement terms directly,
        * rather than just trusting the flagged variance — see FeeCheckResult.calculation. */}
       {calculation && <div className="mt-0.5 text-[10px] italic opacity-80">{calculation}</div>}
+      {status !== "match" && status !== "unspecified" && (
+        <AskAiButton
+          className="mt-1"
+          question={`The agent's ${type} looks off: ${message}. Is the agent charging correctly under our agreement, and what should I raise with them?`}
+          about={{ screen: "Agent fee check", result }}
+        />
+      )}
     </div>
   );
 }
@@ -7686,6 +7712,13 @@ function AgentStatementsSection({
                 </TooltipContent>
               </Tooltip>
             )}
+            {discrepancy && (
+              <AskAiButton
+                label="Ask AI"
+                question={`The agent statement ${p.sourceFileName ?? ""} has lines that weren't recorded. Which ones, why might they have been missed, and what should I do?`}
+                about={{ screen: "Rent statements list", statementFile: p.sourceFileName, discrepancy }}
+              />
+            )}
           </div>
         </td>
         <td className="px-3 py-2">
@@ -8247,6 +8280,13 @@ function OwnerLedgerSection({
               {s.sourceFileName} — {describeMissing(d.missing, fmtCurrency).replace(/ Click Open to add (it|them)\.$/, "")}
             </button>
           ))}
+          <AskAiButton
+            question="Some agent statements have lines missing from the ledger. Which lines, why, and how do I fix each one?"
+            about={{
+              screen: "Agent statement ledger",
+              statements: discrepantStatements.map(({ statement, discrepancy }) => ({ file: statement.sourceFileName, discrepancy })),
+            }}
+          />
         </div>
       )}
       {rows.length === 0 ? (
