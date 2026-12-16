@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowRightLeft, ChevronLeft, ChevronRight, ClipboardList } from "lucide-react";
+import { AlertTriangle, ArrowRightLeft, ChevronLeft, ChevronRight, ClipboardList, Pencil } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { BillDetailDialog } from "@/components/BillDetailDialog";
 import { AddTransactionDialog } from "@/components/AddTransactionDialog";
+import { QuickLoanEditDialog } from "@/components/QuickLoanEditDialog";
 import { STATE_CLASS, money, shortDate } from "@/components/FyBillTracker";
 import { BILL_LINE_LABEL } from "@/lib/fyBillTracker";
 import { todayISO } from "@/lib/calculations";
@@ -152,12 +153,31 @@ function loanText(c: LoanCell): string {
   }
 }
 
-function LoansCellView({ loans }: { loans: LoanCell[] }) {
+function LoansCellView({ loans, property }: { loans: LoanCell[]; property: Property }) {
+  const [editing, setEditing] = useState<LoanCell["loan"] | null>(null);
   if (loans.length === 0) return <span className="text-muted-foreground">No loan</span>;
   return (
     <div className="space-y-1.5">
+      {editing && (
+        <QuickLoanEditDialog
+          key={editing.id}
+          loan={editing}
+          propertyLabel={propertyLabel(property)}
+          open
+          onOpenChange={(o) => !o && setEditing(null)}
+        />
+      )}
       {loans.map((c) => (
-        <div key={c.loan.id} className="space-y-0.5">
+        <div key={c.loan.id} className="group relative space-y-0.5">
+          <button
+            type="button"
+            onClick={() => setEditing(c.loan)}
+            className="absolute right-0.5 top-0.5 z-[1] rounded p-0.5 text-muted-foreground opacity-60 hover:bg-muted hover:opacity-100 group-hover:opacity-100"
+            aria-label={`Edit ${c.loan.bankName} repayment`}
+            title="Edit repayment amount, date, direct debit and account"
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
           <Pill
             state={c.slot.state === "na" ? "upcoming" : c.slot.state}
             title={c.slot.state === "unconfirmed" ? "No loan statement on file for this month yet — upload the statement (or record the repayment on the loan) to confirm it" : undefined}
@@ -336,7 +356,7 @@ export function MonthlyPaymentsTable(props: {
                     )}
                   </td>
                   <td className="border-b px-2 py-2">
-                    <LoansCellView loans={r.loans} />
+                    <LoansCellView loans={r.loans} property={r.property} />
                   </td>
                   {data.billColumns.map((t) => (
                     <td key={t} className="border-b px-2 py-2">

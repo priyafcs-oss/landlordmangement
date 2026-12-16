@@ -161,7 +161,7 @@ function RootComponent() {
             <AppSidebar />
             <SidebarInset className="min-w-0">
               <AppHeader />
-              <main className="mobile-bottom-nav-spacer flex-1 overflow-x-hidden">
+              <main className="mobile-bottom-nav-spacer flex-1 overflow-x-clip">
                 <Outlet />
               </main>
             </SidebarInset>

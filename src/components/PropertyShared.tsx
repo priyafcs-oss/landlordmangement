@@ -971,6 +971,9 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   // Lines left unticked that aren't already recorded from this statement — never skipped silently.
   const [skipPrompt, setSkipPrompt] = useState<{ key: string; label: string; amount: number; date: string; reason: string }[] | null>(null);
   const requestConfirm = () => {
+    // Without a property the deductions are saved against nothing — they vanish from the
+    // property's expenses and tax deductions (Junee #11/#13/#15 lost 24 fee lines this way).
+    if (!propertyId) return toast.error("Pick the property this statement is for first");
     if (txRows.some((_, i) => included[i] && !txTenantIds[i])) {
       return toast.error("Assign a tenant to every included payment first");
     }
@@ -1464,7 +1467,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
         )}
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button size="sm" onClick={requestConfirm}>
+          <Button size="sm" disabled={!propertyId} onClick={requestConfirm}>
             Confirm &amp; Add Payments
           </Button>
           <Button size="sm" variant="outline" onClick={onDismiss}>

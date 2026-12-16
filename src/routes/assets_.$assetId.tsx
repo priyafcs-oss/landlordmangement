@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { MobileSectionTabs } from "@/components/MobileSectionTabs";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useStore } from "@/lib/store";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +27,7 @@ import {
   Wrench,
   StickyNote,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileUp,
   SlidersHorizontal,
@@ -261,9 +263,27 @@ function PropertyAssetPage() {
   const isMobile = useIsMobile();
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const sidebarCollapsed = !isMobile && !sidebarHovered;
-  // Within the expanded panel, a group (Finance/Property) reveals its items only while hovered —
-  // same auto-open/auto-hide behaviour, one level down.
-  const [hoveredGroup, setHoveredGroup] = useState<string | null>(null);
+  // Finance/Property groups stay open; clicking a heading collapses it (remembered per group).
+  // They used to open only while hovered, so expanding Finance pushed Property out of reach.
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("assetNav.collapsedGroups") ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleGroup = (g: string) =>
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(g)) next.delete(g);
+      else next.add(g);
+      try {
+        localStorage.setItem("assetNav.collapsedGroups", JSON.stringify([...next]));
+      } catch {
+        // best-effort only
+      }
+      return next;
+    });
 
   const asset = state.assets.find((a) => a.id === assetId);
   // Looked up both directions (Asset.linkedPropertyId -> Property.id, and Property.assetId ->
@@ -329,6 +349,20 @@ function PropertyAssetPage() {
   );
   const propertyAiProposals = state.aiProposals.filter((p) => p.propertyId === prop.id);
 
+  // Every property with an asset page, active ones first, for the switcher.
+  const switchable = state.properties
+    .filter((p) => p.assetId)
+    .sort((x, y) => {
+      if (!!x.saleDate !== !!y.saleDate) return x.saleDate ? 1 : -1;
+      return propertyLabel(x).localeCompare(propertyLabel(y));
+    });
+  const idx = switchable.findIndex((p) => p.id === prop.id);
+  const goToProperty = (target?: { assetId?: string }) => {
+    if (target?.assetId) void navigate({ to: "/assets/$assetId", params: { assetId: target.assetId }, search: { section } });
+  };
+  const prevProp = idx > 0 ? switchable[idx - 1] : switchable[switchable.length - 1];
+  const nextProp = idx >= 0 && idx < switchable.length - 1 ? switchable[idx + 1] : switchable[0];
+
   const groups: { group: string | null; items: typeof NAV }[] = [];
   for (const item of NAV) {
     const key = item.group ?? null;
@@ -340,13 +374,10 @@ function PropertyAssetPage() {
   return (
     <div className="flex min-h-[calc(100vh-1px)] flex-col sm:flex-row">
       <div
-        className={`shrink-0 border-b p-3 sm:border-b-0 sm:border-r sm:p-4 ${sidebarCollapsed ? "sm:w-14" : "w-full sm:w-56"}`}
+        className={`shrink-0 border-b p-3 sm:sticky sm:top-0 sm:max-h-screen sm:self-start sm:overflow-y-auto sm:border-b-0 sm:border-r sm:p-4 ${sidebarCollapsed ? "sm:w-14" : "w-full sm:w-56"}`}
         onMouseEnter={() => !isMobile && setSidebarHovered(true)}
         onMouseLeave={() => {
-          if (!isMobile) {
-            setSidebarHovered(false);
-            setHoveredGroup(null);
-          }
+          if (!isMobile) setSidebarHovered(false);
         }}
       >
         <div className="mb-3 flex items-center gap-1">
@@ -387,26 +418,29 @@ function PropertyAssetPage() {
         <MobileSectionTabs items={NAV} value={section} onChange={setSection} />
         <nav className="hidden space-y-3 sm:block">
           {groups.map((g, i) => {
-            const collapsed = g.group ? hoveredGroup !== g.group : false;
+            const collapsed = g.group ? collapsedGroups.has(g.group) : false;
+            // A collapsed group still shows the page you're on, so you never lose your place.
+            const visibleItems = sidebarCollapsed || !collapsed ? g.items : g.items.filter((it) => it.section === section);
             return (
-              <div
-                key={i}
-                onMouseEnter={() => g.group && setHoveredGroup(g.group)}
-                onMouseLeave={() => g.group && setHoveredGroup((prev) => (prev === g.group ? null : prev))}
-              >
+              <div key={i}>
                 {g.group && !sidebarCollapsed ? (
-                  <div className="mb-1 flex w-full items-center gap-1 rounded px-2 py-1 text-left text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(g.group!)}
+                    className="mb-1 flex w-full items-center gap-1 rounded px-2 py-1 text-left text-[10px] font-medium uppercase tracking-wide text-muted-foreground hover:bg-muted"
+                    aria-expanded={!collapsed}
+                  >
                     {collapsed ? (
                       <ChevronRight className="h-3 w-3 shrink-0" />
                     ) : (
                       <ChevronDown className="h-3 w-3 shrink-0" />
                     )}
                     {g.group}
-                  </div>
+                  </button>
                 ) : null}
-                {(sidebarCollapsed || !collapsed) && (
+                {visibleItems.length > 0 && (
                   <div className="space-y-0.5">
-                    {g.items.map((item) => (
+                    {visibleItems.map((item) => (
                       <button
                         key={item.section}
                         type="button"
@@ -447,6 +481,43 @@ function PropertyAssetPage() {
       </div>
 
       <div className="min-w-0 flex-1 p-4 sm:p-6">
+        {switchable.length > 1 && (
+          <div className="mb-4 flex items-center gap-1">
+            <Button
+              size="icon"
+              variant="outline"
+              className="h-8 w-8 shrink-0"
+              aria-label={`Previous property: ${propertyLabel(prevProp)}`}
+              title={propertyLabel(prevProp)}
+              onClick={() => goToProperty(prevProp)}
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <Select value={prop.id} onValueChange={(id) => goToProperty(switchable.find((p) => p.id === id))}>
+              <SelectTrigger className="h-8 min-w-0 flex-1 sm:max-w-sm" aria-label="Switch property">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {switchable.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {propertyLabel(p)}
+                    {p.saleDate ? " (sold)" : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              size="icon"
+              variant="outline"
+              className="h-8 w-8 shrink-0"
+              aria-label={`Next property: ${propertyLabel(nextProp)}`}
+              title={propertyLabel(nextProp)}
+              onClick={() => goToProperty(nextProp)}
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+        )}
         {section === "overview" && (
           <OverviewSection
             scopeLabel={propertyLabel(prop)}
