@@ -400,15 +400,24 @@ export function buildTenantLedger(
   let unaccrued = 0;
   if (tenant.leaseStart) {
     let cursor: string = tenant.leaseStart;
-    const cap = tenant.leaseExpiry || "9999-12-31";
+    // Rent stops at the vacating date (inclusive) once notice is given — the final cycle is
+    // pro-rated to it below — as well as at a fixed term's expiry.
+    const vacate = tenant.vacatingDate || undefined;
+    const leaseCap = tenant.leaseExpiry || "9999-12-31";
+    const cap = vacate && vacate < leaseCap ? vacate : leaseCap;
     // A weekly cycle-day change realigns the cycles from its effective date: the cycle it lands
     // in is cut short (pro-rated) so the next one starts on the newly selected weekday.
     const realignAt = rentCycleRealignDate(tenant);
     while (cursor <= today && cursor <= cap) {
       // Cycle spans `period` calendar days: cursor (day 1) ... cursor+period-1 (day 7 for weekly).
       let cycleEnd = addDays(cursor, period - 1);
-      const isStub = !!realignAt && cursor < realignAt && cycleEnd >= realignAt;
-      if (isStub) cycleEnd = addDays(realignAt, -1);
+      let isStub = !!realignAt && cursor < realignAt && cycleEnd >= realignAt;
+      if (isStub) cycleEnd = addDays(realignAt!, -1);
+      // Moving out mid-cycle: charge only up to and including the vacating day.
+      if (vacate && cycleEnd > vacate && cursor <= vacate) {
+        cycleEnd = vacate;
+        isStub = true;
+      }
       const cycleDays = daysBetween(cursor, cycleEnd) + 1;
       // Charge the rent actually in effect during this cycle — not today's rate applied
       // retroactively to every past cycle. Most cycles have one constant rate throughout, so
@@ -431,7 +440,7 @@ export function buildTenantLedger(
       rows.push({
         id: `due-${tenant.id}-${cursor}`,
         date: cursor,
-        description: `Rent Due: ${cursor} → ${cycleEnd}`,
+        description: `Rent Due: ${cursor} → ${cycleEnd}${vacate && cycleEnd === vacate ? " (final — moved out)" : ""}`,
         debit: round2(cycleAmount),
         credit: 0,
         balance: 0,

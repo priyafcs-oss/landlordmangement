@@ -13,6 +13,12 @@ import type { LedgerEntry, RentFrequency, Tenant } from "@/lib/types";
  * Pass `propertyId` to scope to one property; without it, `tenants` is assumed to already be one
  * property's (dwellings are only distinct within a property).
  */
+/** A tenant whose vacating date has passed has moved out — no confirmation step: if they stayed
+ * on, the landlord moves the date. The vacating day itself still counts as occupied. */
+export function hasMovedOut(t: Pick<Tenant, "vacatingDate">, today = todayISO()): boolean {
+  return !!t.vacatingDate && t.vacatingDate < today;
+}
+
 export function currentTenants(
   tenants: Tenant[],
   propertyId?: string,
@@ -22,6 +28,7 @@ export function currentTenants(
   const byUnit = new Map<string, Tenant>();
   for (const t of scoped) {
     if (t.leaseExpiry && t.leaseExpiry < today) continue;
+    if (hasMovedOut(t, today)) continue;
     const key = t.unitId ?? "__shared__";
     const existing = byUnit.get(key);
     if (!existing || (t.leaseStart ?? "") > (existing.leaseStart ?? "")) byUnit.set(key, t);

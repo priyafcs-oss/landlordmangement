@@ -25,7 +25,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Trash2, Plus, Send, Upload, Copy, SlidersHorizontal, CalendarClock, FileSignature, Mail, Download, FileDown, TrendingUp, ChevronDown, ChevronUp, History, RefreshCw, IdCard, ShieldCheck, FileText, TriangleAlert, Pencil } from "lucide-react";
+import { Trash2, Plus, Send, Upload, Copy, SlidersHorizontal, CalendarClock, FileSignature, Mail, Download, FileDown, TrendingUp, ChevronDown, ChevronUp, History, RefreshCw, IdCard, ShieldCheck, FileText, TriangleAlert, Pencil, LogOut } from "lucide-react";
+import { hasMovedOut } from "@/lib/tenancy";
 import { buildTenantLedger, fmtCurrency, todayISO, addDays, dailyRentRate, paidUpToDetails, ausFinancialYear, fyRange, buildFyOptions, formatDateWithWeekday, tenantCycleLabel, vacateSettlement, type LedgerRow } from "@/lib/calculations";
 import { bucketBy } from "@/lib/group";
 import type { Tenant, Property } from "@/lib/types";
@@ -147,7 +148,7 @@ function RentalHubPage() {
           <TabsList className="flex-wrap">
             {tenants.map((t) => (
               <TabsTrigger key={t.id} value={t.id}>
-                {t.name} — {fmtCurrency(t.rentAmount)}/{t.rentFrequency}
+                {t.name} — {hasMovedOut(t) ? "moved out" : `${fmtCurrency(t.rentAmount)}/${t.rentFrequency}`}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -174,8 +175,12 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
   const rentChanges = state.rentChanges.filter((r) => r.tenantId === tenant.id);
   const settlement = vacateSettlement(tenant, state.ledger, state.invoices, rentChanges);
   const latestRentChange = [...rentChanges].sort((a, b) => (a.changeDate < b.changeDate ? 1 : -1))[0];
+  const movedOut = hasMovedOut(tenant);
+  // After move-out the ledger stops at the vacating date, so its closing total IS the final account.
+  const finalBalance = movedOut ? buildTenantLedger(tenant, state.ledger, state.invoices, rentChanges).total : 0;
+  // A tenant who has moved out doesn't need "convert to periodic" on a lapsed fixed term.
   const isExpiredFixedTerm =
-    !!tenant.leaseExpiry && tenant.leaseExpiry < todayISO() && tenant.leaseDuration !== "Periodic";
+    !movedOut && !!tenant.leaseExpiry && tenant.leaseExpiry < todayISO() && tenant.leaseDuration !== "Periodic";
   const hasLeaseDoc = tenant.leaseDocumentFileName && tenant.leaseDocumentFileData;
 
   return (
@@ -246,12 +251,36 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
           </div>
         )}
 
-        {tenant.vacatingDate && (
+        {tenant.vacatingDate && movedOut && (
+          <div className="flex flex-wrap items-center gap-2 rounded border border-slate-400/40 bg-muted/50 p-2 text-xs">
+            <LogOut className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span>
+              <span className="font-medium">Moved out {formatDateWithWeekday(tenant.vacatingDate)}.</span> Rent stopped
+              that day.
+            </span>
+            <span className="font-medium">
+              {finalBalance > 0.005
+                ? `Final balance owing: ${fmtCurrency(finalBalance)}`
+                : finalBalance < -0.005
+                  ? `In credit — refund ${fmtCurrency(-finalBalance)}`
+                  : "Account settled"}
+              {tenant.bondAmount ? (
+                <span className="font-normal text-muted-foreground"> · bond held {fmtCurrency(tenant.bondAmount)}</span>
+              ) : null}
+            </span>
+            <TenantDialog propertyId={tenant.propertyId} tenant={tenant}>
+              <Button size="sm" variant="outline" className="h-6 px-2 text-xs">
+                Still living there? Change date
+              </Button>
+            </TenantDialog>
+          </div>
+        )}
+
+        {tenant.vacatingDate && !movedOut && (
           <div className="flex flex-wrap items-center gap-2 rounded border border-amber-500/40 bg-amber-500/5 p-2 text-xs">
             <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" />
             <span>
-              Vacating {tenant.vacatingDate}
-              {tenant.vacatingDate < todayISO() ? " (already passed — update once they've moved out)" : ""}.
+              Vacating {formatDateWithWeekday(tenant.vacatingDate)} — rent stops that day.
             </span>
             {settlement && (
               <span className="font-medium">
@@ -839,7 +868,10 @@ function TenantLedgerCard({ tenant }: { tenant: Tenant }) {
               </TenantDialog>
             </div>
           </div>
-          <Stat label="Next rent due" value={formatDateWithWeekday(nextDue)} />
+          <Stat
+            label="Next rent due"
+            value={hasMovedOut(tenant) ? `None — moved out ${tenant.vacatingDate}` : formatDateWithWeekday(nextDue)}
+          />
           <Stat label="Last payment" value={lastPayment ? `${fmtCurrency(lastPayment.credit)} · ${formatDateWithWeekday(lastPayment.date)}` : "—"} />
           <Stat label="Rent overdue" value={fmtCurrency(outstandingRent)} />
         </div>

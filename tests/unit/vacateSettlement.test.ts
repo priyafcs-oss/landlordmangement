@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { vacateSettlement } from "@/lib/calculations";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildTenantLedger, vacateSettlement } from "@/lib/calculations";
+import { currentTenants, hasMovedOut } from "@/lib/tenancy";
 import type { LedgerEntry, RentChange, Tenant, TenantInvoice } from "@/lib/types";
 
 // $700/week = $100/day, lease from Sat 3 Oct 2026.
@@ -67,5 +68,36 @@ describe("vacateSettlement", () => {
 
   it("reads tenant.vacatingDate by default", () => {
     expect(vacateSettlement({ ...tenant, vacatingDate: "2026-10-05" }, [])?.rentToVacate).toBe(300);
+  });
+});
+
+describe("ledger stops at the vacating date", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 9, 25, 12)); // 25 Oct 2026 — after move-out
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const movedOut = { ...tenant, vacatingDate: "2026-10-12" } as Tenant;
+
+  it("charges one full week, then pro-rates the final cycle to the vacating day, then nothing", () => {
+    const { rows } = buildTenantLedger(movedOut, [], []);
+    const dues = rows.filter((r) => r.isDue);
+    expect(dues.map((r) => [r.date, r.debit])).toEqual([
+      ["2026-10-03", 700],
+      ["2026-10-10", 300], // 10–12 Oct = 3 days × $100
+    ]);
+    expect(dues[1].description).toContain("final — moved out");
+  });
+
+  it("final ledger balance matches the move-out settlement", () => {
+    const entries = [pay("2026-10-03", 700)];
+    expect(buildTenantLedger(movedOut, entries, []).total).toBe(vacateSettlement(movedOut, entries)!.balance);
+  });
+
+  it("drops a moved-out tenant from current tenants, but not on the vacating day itself", () => {
+    expect(hasMovedOut(movedOut, "2026-10-12")).toBe(false);
+    expect(hasMovedOut(movedOut, "2026-10-13")).toBe(true);
+    expect(currentTenants([movedOut as Tenant], undefined, "2026-10-13")).toEqual([]);
   });
 });
