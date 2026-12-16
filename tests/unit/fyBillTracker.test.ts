@@ -5,6 +5,7 @@ import {
   defaultBillSchedule,
   fyWindows,
   missingBillCount,
+  tenancyPeriods,
 } from "@/lib/fyBillTracker";
 import type { BillScheduleLine, Expense, LedgerEntry, Loan, LoanStatement, PropertyBill, Tenant } from "@/lib/types";
 
@@ -177,5 +178,35 @@ describe("buildLoanTrackerRows", () => {
 
   it("skips paid-off loans and loans with no repayment amount", () => {
     expect(buildLoanTrackerRows({ loans: [loan({ status: "Paid Off" }), loan({ monthlyEmi: 0 })], statements: [], fy: FY, today: TODAY })).toEqual([]);
+  });
+});
+
+describe("rent with old tenant records that carry no dates (Facer Ct)", () => {
+  const t = (id: string, leaseStart?: string) =>
+    ({ id, propertyId: "p1", rentAmount: 1170, rentFrequency: "Weekly", leaseStart }) as Tenant;
+  const credit = (tenantId: string, date: string, amount: number) =>
+    ({ id: tenantId + date, tenantId, date, type: "Rent Payment", description: "", debit: 0, credit: amount }) as LedgerEntry;
+  const tenants = [t("cary", "2026-03-14"), t("owen"), t("newin")];
+  const ledger = [
+    credit("newin", "2026-02-02", 1000),
+    credit("owen", "2026-02-26", 1755),
+    credit("cary", "2026-07-06", 2340),
+    credit("cary", "2026-07-17", 2340),
+  ];
+
+  it("expects only the current tenant's rent, not every tenant ever recorded", () => {
+    const periods = tenancyPeriods(tenants, ledger);
+    expect(periods.map((p) => [p.tenant.id, p.start, p.end])).toEqual([
+      ["newin", "2026-02-02", "2026-02-25"],
+      ["owen", "2026-02-26", "2026-03-13"],
+      ["cary", "2026-03-14", "9999-12-31"],
+    ]);
+    const [row] = run([line({ type: "Rent", frequency: "Monthly" })], { tenants, ledger });
+    expect(row.slots[0].expected).toBeCloseTo((1170 * 52) / 12, 2); // $5,070, not $15,210
+  });
+
+  it("counts two fortnightly payments in a 31-day month as received, not part", () => {
+    const [row] = run([line({ type: "Rent", frequency: "Monthly" })], { tenants, ledger });
+    expect(row.slots[0]).toMatchObject({ state: "paid", amount: 4680 });
   });
 });

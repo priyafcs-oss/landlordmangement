@@ -154,6 +154,9 @@ export function fyWindows(fy: string, frequency: BillScheduleFrequency) {
   return out;
 }
 
+const addDaysISO = (iso: string, n: number) =>
+  new Date(Date.parse(iso.slice(0, 10) + "T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
+
 const daysBetween = (a: string, b: string) =>
   Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 
@@ -258,18 +261,57 @@ function billRow(
 }
 
 /** Whether a tenant was renting during [start, end] — and for what share of those days. */
-function tenancyShare(t: Tenant, start: string, end: string): number {
-  const from = t.leaseStart && t.leaseStart > start ? t.leaseStart : start;
-  const stop = t.vacatingDate ?? (t.archivedAt ? t.archivedAt.slice(0, 10) : undefined);
-  const to = stop && stop < end ? stop : end;
+/** When each tenant actually rented, per dwelling. Old tenant records often carry no dates at all
+ * (no lease start, no vacate date, never archived) — so a tenancy starts at its lease start or,
+ * failing that, its first rent payment, and ends at its vacate/archive date or, failing that, the
+ * day before the next tenant on the same dwelling moved in. Only one tenancy per dwelling at a time. */
+export function tenancyPeriods(
+  tenants: Tenant[],
+  ledger: LedgerEntry[],
+): { tenant: Tenant; start: string; end: string }[] {
+  const firstRent = new Map<string, string>();
+  for (const e of ledger) {
+    if (e.type !== "Rent Payment") continue;
+    const cur = firstRent.get(e.tenantId);
+    if (!cur || e.date < cur) firstRent.set(e.tenantId, e.date);
+  }
+  const byUnit = new Map<string, Tenant[]>();
+  for (const t of tenants) {
+    const k = t.unitId ?? "__shared__";
+    byUnit.set(k, [...(byUnit.get(k) ?? []), t]);
+  }
+  const out: { tenant: Tenant; start: string; end: string }[] = [];
+  for (const list of byUnit.values()) {
+    const withStart = list
+      .map((t) => ({ t, start: t.leaseStart || firstRent.get(t.id) || "0000-01-01" }))
+      .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+    withStart.forEach(({ t, start }, i) => {
+      const own = t.vacatingDate || (t.archivedAt ? t.archivedAt.slice(0, 10) : undefined);
+      const nextStart = withStart.slice(i + 1).find((n) => n.start > start)?.start;
+      const handover = nextStart ? addDaysISO(nextStart, -1) : undefined;
+      const end = [own, handover].filter(Boolean).sort()[0] ?? "9999-12-31";
+      out.push({ tenant: t, start, end });
+    });
+  }
+  return out;
+}
+
+function shareOf(p: { start: string; end: string }, start: string, end: string): number {
+  const from = p.start > start ? p.start : start;
+  const to = p.end < end ? p.end : end;
   if (to < from) return 0;
   return (daysBetween(from, to) + 1) / (daysBetween(start, end) + 1);
 }
 
+/** A month counts as fully received from 88%: weekly or fortnightly rent puts 28 days' worth into
+ * most 30/31-day months (and 35/42 days into the others), so 95% flagged a normal month as "part". */
+const RENT_RECEIVED_THRESHOLD = 0.88;
+
 function rentRow(fy: string, ledger: LedgerEntry[], tenants: Tenant[], today: string): TrackerSlot[] {
+  const periods = tenancyPeriods(tenants, ledger);
   return fyWindows(fy, "Monthly").map((w) => {
-    const expected = tenants.reduce(
-      (s, t) => s + rentPerPeriod(t.rentAmount || 0, t.rentFrequency, "Monthly") * tenancyShare(t, w.start, w.end),
+    const expected = periods.reduce(
+      (s, p) => s + rentPerPeriod(p.tenant.rentAmount || 0, p.tenant.rentFrequency, "Monthly") * shareOf(p, w.start, w.end),
       0,
     );
     const entries = rentPayments(ledger, tenants, w.start, w.end);
@@ -283,7 +325,7 @@ function rentRow(fy: string, ledger: LedgerEntry[], tenants: Tenant[], today: st
       amount: received,
       date: entries.map((e) => e.date).sort().at(-1),
     };
-    if (received > 0.005) slot.state = expected > 0 && received < expected * 0.95 ? "part" : "paid";
+    if (received > 0.005) slot.state = expected > 0 && received < expected * RENT_RECEIVED_THRESHOLD ? "part" : "paid";
     else if (expected < 0.005) slot.state = "na";
     else slot.state = w.end < today ? "missing" : "upcoming";
     return slot;
@@ -354,8 +396,6 @@ const addMonthsISO = (iso: string, n: number, day: number) => {
   const m = (((m0 % 12) + 12) % 12) + 1;
   return `${y}-${pad(m)}-${pad(Math.min(day, lastDayOf(y, m)))}`;
 };
-const addDaysISO = (iso: string, n: number) =>
-  new Date(Date.parse(iso.slice(0, 10) + "T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
 
 /** Every scheduled repayment date of a loan within [start, end] — the schedule is anchored on the
  * next repayment date (or repayment day) and runs backwards as well as forwards from it. */
