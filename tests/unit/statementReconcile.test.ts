@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchStatementLines, missingStatementLines, statementDiscrepancy } from "@/lib/statementReconcile";
+import { findStatementGaps, matchStatementLines, missingStatementLines, statementDiscrepancy } from "@/lib/statementReconcile";
 import type { AiIntakeProposal, RentLedgerProposalPayload } from "@/lib/types";
 
 const fee = (amount: number, date = "2024-04-02", description = "Management Fee") => ({ vendor: "Management", amount, date, description, category: "management_fees" });
@@ -79,5 +79,27 @@ describe("reopening statement #3", () => {
     const posted = [38, 27.5, 27.5, 3.5, 27.5, 30].map((a) => ({ amount: a, date: "2024-04-02" }));
     const recorded = matchStatementLines(lines, posted);
     expect(lines.filter((_, i) => !recorded[i]).map((l) => l.amount)).toEqual([15, 38]);
+  });
+});
+
+describe("findStatementGaps", () => {
+  const p = (start: string, end: string) => ({ start, end });
+
+  it("ignores statements that join end-to-start or overlap by a day", () => {
+    expect(findStatementGaps([p("2024-08-01", "2024-08-31"), p("2024-08-31", "2024-10-01"), p("2024-10-01", "2024-11-01")], "2024-11-20")).toEqual([]);
+  });
+
+  it("finds a missing stretch between statements (Junee: Nov 2024 → Aug 2026)", () => {
+    const gaps = findStatementGaps([p("2024-10-01", "2024-11-01"), p("2026-08-01", "2026-08-16"), p("2026-08-16", "2026-08-31")], "2026-09-20");
+    expect(gaps).toEqual([{ from: "2024-11-02", to: "2026-07-31" }]);
+  });
+
+  it("flags a trailing gap once the last statement is well overdue", () => {
+    expect(findStatementGaps([p("2026-08-16", "2026-08-31")], "2026-12-17")).toEqual([{ from: "2026-09-01", to: "2026-12-17", trailing: true }]);
+    expect(findStatementGaps([p("2026-11-01", "2026-11-30")], "2026-12-17")).toEqual([]);
+  });
+
+  it("skips statements with no period", () => {
+    expect(findStatementGaps([{ start: undefined, end: undefined }], "2026-12-17")).toEqual([]);
   });
 });

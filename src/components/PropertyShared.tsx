@@ -15,7 +15,14 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { describeMissing, matchStatementLines, statementDiscrepancy, type PostedFromStatement } from "@/lib/statementReconcile";
+import {
+  describeMissing,
+  findStatementGaps,
+  matchStatementLines,
+  statementDiscrepancy,
+  type PostedFromStatement,
+  type StatementGap,
+} from "@/lib/statementReconcile";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
@@ -7553,6 +7560,41 @@ function AgentStatementsSection({
   const grandTotalIn = sorted.reduce((s, p) => s + totalsOf(p).totalIn, 0);
   const grandTotalOut = sorted.reduce((s, p) => s + totalsOf(p).totalOut, 0);
   const discrepantCount = sorted.filter((p) => statementDiscrepancy(p, p.sourceFileName ? posted.get(p.sourceFileName) : undefined)).length;
+  const gaps = useMemo(
+    () =>
+      findStatementGaps(
+        statements
+          .filter((p) => p.status !== "dismissed")
+          .map((p) => ({ start: (p.payload as RentLedgerProposalPayload).periodStart, end: rentStatementPeriodEnd(p) })),
+        todayISO(),
+      ),
+    [statements],
+  );
+  const fmtGapDate = (iso: string) =>
+    new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const gapText = (g: StatementGap) => (g.trailing ? `since ${fmtGapDate(g.from)}` : `${fmtGapDate(g.from)} – ${fmtGapDate(g.to)}`);
+  // In period order with no grouping, each gap also shows as its own row between the statements.
+  const showGapRows = groupBy === "none" && sort.field === "period" && gaps.length > 0;
+  const GapRow = (g: StatementGap) => (
+    <tr key={`gap-${g.from}`} className="border-b bg-amber-50 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+      <td colSpan={9} className="px-3 py-2">
+        <span className="flex items-center gap-1.5 font-medium">
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
+          {g.trailing ? `No statement since ${fmtGapDate(g.from)}` : `No statement for ${gapText(g)}`} — upload the agent
+          statement(s) for this period.
+        </span>
+      </td>
+    </tr>
+  );
+  const rowsWithGaps = () => {
+    const items: { key: string; node: React.ReactNode }[] = [
+      ...sorted.map((p) => ({ key: `${(p.payload as RentLedgerProposalPayload).periodStart ?? ""}|s`, node: StatementRow(p) })),
+      // "g" sorts after "s" for the same day — a gap starting the day a statement starts can't happen,
+      // but a trailing gap must land after the last statement.
+      ...gaps.map((g) => ({ key: `${g.from}|g`, node: GapRow(g) })),
+    ].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return (sort.dir === "asc" ? items : items.reverse()).map((i) => i.node);
+  };
 
   // Grouping still orders newest-period-group-first regardless of the row-level sort above —
   // `sorted`'s order is preserved *within* each group either way.
@@ -7664,6 +7706,26 @@ function AgentStatementsSection({
             : `${discrepantCount} statements' posted totals don't match what they say — see the highlighted rows below.`}
         </div>
       )}
+      {gaps.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            No statement on file for: <span className="font-medium">{gaps.map(gapText).join(" · ")}</span>
+          </span>
+          {!showGapRows && (
+            <button
+              type="button"
+              className="underline underline-offset-2"
+              onClick={() => {
+                setGroupBy("none");
+                setSort({ field: "period", dir: "desc" });
+              }}
+            >
+              Show in period order
+            </button>
+          )}
+        </div>
+      )}
       {statements.length === 0 ? (
         <div className="text-xs text-muted-foreground">
           {loading
@@ -7743,7 +7805,9 @@ function AgentStatementsSection({
               <table className="w-full text-sm">
                 <StatementTableHead />
                 <tbody>
-                  {groupBy === "none" || !groups
+                  {showGapRows
+                    ? rowsWithGaps()
+                    : groupBy === "none" || !groups
                     ? sorted.map((p) => StatementRow(p))
                     : groups.flatMap(([key, rows]) => {
                         const label =

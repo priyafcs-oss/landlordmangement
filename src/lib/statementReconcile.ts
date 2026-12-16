@@ -122,3 +122,42 @@ export function describeMissing(missing: MissingLine[], fmtMoney: (n: number) =>
   const more = missing.length > 5 ? ` · +${missing.length - 5} more` : "";
   return `Not recorded from this statement: ${shown.join(" · ")}${more}. Click Open to add ${missing.length === 1 ? "it" : "them"}.`;
 }
+
+export interface StatementGap {
+  /** First day with no statement. */
+  from: string;
+  /** Last day with no statement (today for a trailing gap). */
+  to: string;
+  /** No statement after this one has come in yet — the gap runs to today. */
+  trailing?: boolean;
+}
+
+const addDaysISO = (iso: string, n: number) =>
+  new Date(Date.parse(iso + "T00:00:00Z") + n * dayMs).toISOString().slice(0, 10);
+
+/** Stretches with no agent statement covering them, between the first statement and today.
+ * Statements usually join end-to-start or overlap by a day, so a gap only counts once it's longer
+ * than `toleranceDays`; a trailing gap only once the last statement is more than `staleDays` old
+ * (an agent's next monthly statement simply may not be due yet). Dismissed statements don't count. */
+export function findStatementGaps(
+  periods: { start?: string; end?: string }[],
+  today: string,
+  { toleranceDays = 3, staleDays = 45 }: { toleranceDays?: number; staleDays?: number } = {},
+): StatementGap[] {
+  const spans = periods
+    .filter((p): p is { start: string; end: string } => !!p.start && !!p.end && p.end >= p.start)
+    .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  if (spans.length === 0) return [];
+  const gaps: StatementGap[] = [];
+  let coveredTo = spans[0].end;
+  for (const sp of spans.slice(1)) {
+    if (daysApart(sp.start, coveredTo) > toleranceDays && sp.start > coveredTo) {
+      gaps.push({ from: addDaysISO(coveredTo, 1), to: addDaysISO(sp.start, -1) });
+    }
+    if (sp.end > coveredTo) coveredTo = sp.end;
+  }
+  if (today > coveredTo && daysApart(today, coveredTo) > staleDays) {
+    gaps.push({ from: addDaysISO(coveredTo, 1), to: today, trailing: true });
+  }
+  return gaps;
+}
