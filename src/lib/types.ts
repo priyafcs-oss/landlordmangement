@@ -393,7 +393,7 @@ export interface Tenant {
   // Tenancy-specific lease terms (unlike premises disclosures on Property, these can genuinely
   // differ per tenancy at the same property).
   petsAllowed?: boolean;
-  petsDescription?: string;
+  petsDescription?: string | null;
   /** `null` clears it (see vacatingDate). */
   additionalLeaseTerms?: string | null;
   /** Application/onboarding paperwork filed against this tenant — ID, income proof, references. */
@@ -1180,6 +1180,12 @@ export interface TenantLeaseProposalPayload {
   leaseExpiry?: string;
   leaseDuration?: LeaseDuration;
   bondAmount?: number;
+  /** Also read from the lease (absent on leases read before these were extracted). */
+  petsAllowed?: boolean;
+  petsDescription?: string;
+  maxOccupants?: number;
+  additionalTenants?: ContactPerson[];
+  additionalLeaseTerms?: string;
   confidence: number;
 }
 

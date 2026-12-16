@@ -112,6 +112,11 @@ export interface ParsedLeaseFields {
   leaseExpiry: string | null; // YYYY-MM-DD
   leaseDuration: "6 Months" | "12 Months" | "Periodic" | null;
   bondAmount: number | null;
+  pets_allowed?: boolean | null;
+  pets_description?: string | null;
+  max_occupants?: number | null;
+  additional_tenants?: { name: string; email?: string | null; phone?: string | null }[];
+  additional_terms?: string | null;
   property_address: string;
   /** The date the agreement was signed/prepared — distinct from leaseStart. Null if not stated. */
   document_date: string | null;

@@ -8,7 +8,12 @@ const LEASE_PROMPT = `You are extracting structured tenancy data from a resident
 Extract the fields defined in the response schema as strict JSON.
 - leaseStart, leaseExpiry must be formatted YYYY-MM-DD, or null if not stated.
 - leaseDuration should be "6 Months", "12 Months", or "Periodic" if it can be inferred from the dates/wording, else null.
-- email, phone, bondAmount should be null if not stated.
+- email, phone, bondAmount should be null if not stated. phone is the (first) tenant's phone number.
+- pets_allowed: true if the agreement permits the tenant to keep any pet/animal (e.g. an "additional term" or pets clause naming animals), false if it explicitly says no pets, null if not addressed.
+- pets_description: the animals as stated, short (e.g. "3 dogs", "1 cat and 1 small dog") — null if none stated.
+- max_occupants: the maximum number of people permitted to ordinarily live at the premises, as an integer — null if not stated.
+- additional_tenants: every tenant named on the agreement OTHER than the first ("name"), with email/phone if given — empty list if only one tenant.
+- additional_terms: any additional/special terms the parties added to the standard form, verbatim or lightly condensed, separated by newlines — null if none. Do not include the standard printed clauses.
 - document_date: the date the agreement was signed/prepared, distinct from leaseStart — null if not stated.
 - managing_agent_name: the real estate agency that prepared/sent the lease, if any — null for a self-managed landlord (do not guess or invent one).
 - confidence is YOUR OWN 0-1 estimate of how certain this extraction is, based on how clearly each field was stated in the source. Use 1.0 only when every field was explicit and unambiguous; lower it when you had to infer or guess.`;
@@ -25,6 +30,22 @@ const LEASE_SCHEMA = {
     leaseExpiry: { type: "STRING", nullable: true },
     leaseDuration: { type: "STRING", enum: ["6 Months", "12 Months", "Periodic"], nullable: true },
     bondAmount: { type: "NUMBER", nullable: true },
+    pets_allowed: { type: "BOOLEAN", nullable: true },
+    pets_description: { type: "STRING", nullable: true },
+    max_occupants: { type: "INTEGER", nullable: true },
+    additional_tenants: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING" },
+          email: { type: "STRING", nullable: true },
+          phone: { type: "STRING", nullable: true },
+        },
+        required: ["name"],
+      },
+    },
+    additional_terms: { type: "STRING", nullable: true },
     property_address: { type: "STRING" },
     document_date: { type: "STRING", nullable: true },
     managing_agent_name: { type: "STRING", nullable: true },
@@ -95,6 +116,13 @@ export async function parseLeaseAgreement(
       leaseExpiry: parsed.leaseExpiry ?? undefined,
       leaseDuration: parsed.leaseDuration ?? undefined,
       bondAmount: parsed.bondAmount ?? undefined,
+      petsAllowed: parsed.pets_allowed ?? undefined,
+      petsDescription: parsed.pets_description ?? undefined,
+      maxOccupants: parsed.max_occupants ?? undefined,
+      additionalTenants: (parsed.additional_tenants ?? [])
+        .filter((t) => t?.name?.trim())
+        .map((t) => ({ name: t.name.trim(), email: t.email ?? undefined, phone: t.phone ?? undefined })),
+      additionalLeaseTerms: parsed.additional_terms ?? undefined,
       confidence: parsed.confidence,
     },
   };

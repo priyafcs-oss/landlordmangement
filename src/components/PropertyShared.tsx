@@ -43,6 +43,7 @@ Weekday, TenantDocument,
 import { TenantDocumentsEditor } from "@/components/TenantDocumentsEditor";
 import { ArchivedTenantsSection } from "@/components/ArchivedTenantsSection";
 import { defaultBond, fourWeeksRent } from "@/lib/agreementDefaults";
+import { namesLooselyMatch } from "@/lib/providerMatch";
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, PROVIDER_ROLE_LABELS } from "@/lib/types";
 import { toast } from "sonner";
 import { BillsBoard } from "@/components/BillsBoard";
@@ -403,11 +404,41 @@ export function ProposalReviewDialog({
 }
 
 function TenantLeaseProposalCard({ proposal, onDismiss }: { proposal: AiIntakeProposal; onDismiss: () => void }) {
-  const { markProposalApplied } = useStore();
+  const { state, markProposalApplied } = useStore();
   const payload = proposal.payload as TenantLeaseProposalPayload;
   const [propertyId, setPropertyId] = useState(proposal.propertyId ?? "");
+  // A lease for someone already renting here (a renewal, or a lease uploaded after the tenant was
+  // added by hand) should update that tenant, not create a duplicate.
+  const existingTenant = state.tenants.find(
+    (t) => t.propertyId === propertyId && !t.archivedAt && namesLooselyMatch(t.name, payload.name),
+  );
+  const leaseValues: TenantInitialValues = {
+    name: payload.name,
+    email: payload.email,
+    phone: payload.phone,
+    rentAmount: payload.rentAmount,
+    rentFrequency: payload.rentFrequency,
+    leaseStart: payload.leaseStart,
+    leaseExpiry: payload.leaseExpiry,
+    leaseDuration: payload.leaseDuration,
+    bondAmount: payload.bondAmount,
+    petsAllowed: payload.petsAllowed,
+    petsDescription: payload.petsDescription,
+    maxOccupants: payload.maxOccupants,
+    additionalTenants: payload.additionalTenants,
+    additionalLeaseTerms: payload.additionalLeaseTerms,
+    leaseDocumentFileName: proposal.sourceFileName,
+    leaseDocumentFileData: proposal.sourceFileData,
+  };
+  // "Re-read" — a lease read before pets/occupants/co-tenants/terms were extracted can be read
+  // again to pick them up.
+  const { reparse: reparseAs, reparsing } = useReparse(proposal.id);
+  const reparse = () => {
+    if (proposal.sourceFileData) void reparseAs("lease_agreement", "Lease re-read — check the review queue for the fresh version");
+  };
 
   return (
+    <ReparseContext.Provider value={proposal.sourceFileData ? { reparse, reparsing } : null}>
     <DocumentReviewCard proposal={proposal}>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">Lease agreement</Badge>
@@ -419,30 +450,32 @@ function TenantLeaseProposalCard({ proposal, onDismiss }: { proposal: AiIntakePr
         <div className="text-xs text-muted-foreground">
           {payload.leaseStart || "—"} → {payload.leaseExpiry || "Periodic"}
           {payload.bondAmount ? ` • Bond ${fmtCurrency(payload.bondAmount)}` : ""}
+          {payload.maxOccupants ? ` • Max ${payload.maxOccupants} occupants` : ""}
+          {payload.petsAllowed === true ? ` • Pets: ${payload.petsDescription || "yes"}` : payload.petsAllowed === false ? " • No pets" : ""}
+          {payload.additionalTenants?.length ? ` • Co-tenants: ${payload.additionalTenants.map((c) => c.name).join(", ")}` : ""}
         </div>
 
         <ProposalPropertyRow proposal={proposal} propertyId={propertyId} onChange={setPropertyId} />
 
         <div className="flex flex-wrap gap-2 pt-1">
+          {existingTenant && (
+            <TenantDialog
+              propertyId={propertyId}
+              tenant={existingTenant}
+              initialValues={leaseValues}
+              applyInitialValues
+              onSaved={() => markProposalApplied(proposal.id, { propertyId })}
+            >
+              <Button size="sm">Update {existingTenant.name} from this lease</Button>
+            </TenantDialog>
+          )}
           <TenantDialog
             propertyId={propertyId}
-            initialValues={{
-              name: payload.name,
-              email: payload.email,
-              phone: payload.phone,
-              rentAmount: payload.rentAmount,
-              rentFrequency: payload.rentFrequency,
-              leaseStart: payload.leaseStart,
-              leaseExpiry: payload.leaseExpiry,
-              leaseDuration: payload.leaseDuration,
-              bondAmount: payload.bondAmount,
-              leaseDocumentFileName: proposal.sourceFileName,
-              leaseDocumentFileData: proposal.sourceFileData,
-            }}
+            initialValues={leaseValues}
             onSaved={() => markProposalApplied(proposal.id, { propertyId })}
           >
-            <Button size="sm" disabled={!propertyId}>
-              Review &amp; Create Tenant
+            <Button size="sm" variant={existingTenant ? "outline" : "default"} disabled={!propertyId}>
+              {existingTenant ? "Create as a new tenant instead" : "Review & Create Tenant"}
             </Button>
           </TenantDialog>
           <Button size="sm" variant="outline" onClick={onDismiss}>
@@ -450,6 +483,7 @@ function TenantLeaseProposalCard({ proposal, onDismiss }: { proposal: AiIntakePr
           </Button>
         </div>
     </DocumentReviewCard>
+    </ReparseContext.Provider>
   );
 }
 
@@ -8928,6 +8962,11 @@ export interface TenantInitialValues {
   leaseExpiry?: string;
   leaseDuration?: LeaseDuration;
   bondAmount?: number;
+  petsAllowed?: boolean;
+  petsDescription?: string;
+  maxOccupants?: number;
+  additionalTenants?: ContactPerson[];
+  additionalLeaseTerms?: string;
   /** The original lease PDF, carried over so it doesn't have to be re-uploaded after AI extraction. */
   leaseDocumentFileName?: string;
   leaseDocumentFileData?: string;
@@ -8938,6 +8977,7 @@ export function TenantDialog({
   tenant,
   initialValues,
   onSaved,
+  applyInitialValues,
   children,
 }: {
   propertyId: string;
@@ -8946,50 +8986,65 @@ export function TenantDialog({
   initialValues?: TenantInitialValues;
   /** Called after the tenant is actually saved (not when the dialog merely opens), with its id. */
   onSaved?: (tenantId: string) => void;
+  /** Edit mode only: prefill from initialValues wherever they state a value (a newly read lease
+   * updating an existing tenant), instead of ignoring them. Nothing is saved until Save. */
+  applyInitialValues?: boolean;
   children?: React.ReactNode;
 }) {
   const { addTenant, updateTenant, state } = useStore();
+  const leaseValues = Object.fromEntries(
+    Object.entries(initialValues ?? {}).filter(
+      ([, v]) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0),
+    ),
+  ) as TenantInitialValues;
+  // What the form starts from: the saved tenant, with the lease's stated values on top when updating.
+  const t: Tenant | undefined = tenant && applyInitialValues ? ({ ...tenant, ...leaseValues } as Tenant) : tenant;
   const [open, setOpen] = useState(false);
   const propertyUnits = state.properties.find((p) => p.id === propertyId)?.units ?? [];
   const buildForm = () => ({
-    name: tenant?.name ?? initialValues?.name ?? "",
-    email: tenant?.email ?? initialValues?.email ?? "",
-    phone: tenant?.phone ?? initialValues?.phone ?? "",
-    emergencyContactName: tenant?.emergencyContactName ?? "",
-    emergencyContactRelationship: tenant?.emergencyContactRelationship ?? "",
-    emergencyContactPhone: tenant?.emergencyContactPhone ?? "",
-    permanentAddress: tenant?.permanentAddress ?? "",
-    unitAddress: tenant?.unitAddress ?? "",
-    unitId: tenant?.unitId ?? "",
-    noticePeriod: tenant?.noticePeriod ?? "",
-    leaseStart: tenant?.leaseStart ?? initialValues?.leaseStart ?? "",
-    leaseExpiry: tenant?.leaseExpiry ?? initialValues?.leaseExpiry ?? "",
-    leaseDuration: (tenant?.leaseDuration ?? initialValues?.leaseDuration ?? "") as LeaseDuration | "",
-    vacatingDate: tenant?.vacatingDate ?? "",
-    maxOccupants: tenant?.maxOccupants?.toString() ?? "",
-    lastRentIncreaseDate: tenant?.lastRentIncreaseDate ?? "",
-    rentAmount: tenant?.rentAmount?.toString() ?? initialValues?.rentAmount?.toString() ?? "",
-    rentFrequency: (tenant?.rentFrequency ?? initialValues?.rentFrequency ?? "Weekly") as RentFrequency,
-    rentCycleStartDay: (tenant?.rentCycleStartDay ?? initialValues?.rentCycleStartDay ?? (tenant?.leaseStart ? weekdayName(tenant.leaseStart) : "Mon")) as Weekday,
+    name: t?.name ?? initialValues?.name ?? "",
+    email: t?.email ?? initialValues?.email ?? "",
+    phone: t?.phone ?? initialValues?.phone ?? "",
+    emergencyContactName: t?.emergencyContactName ?? "",
+    emergencyContactRelationship: t?.emergencyContactRelationship ?? "",
+    emergencyContactPhone: t?.emergencyContactPhone ?? "",
+    permanentAddress: t?.permanentAddress ?? "",
+    unitAddress: t?.unitAddress ?? "",
+    unitId: t?.unitId ?? "",
+    noticePeriod: t?.noticePeriod ?? "",
+    leaseStart: t?.leaseStart ?? initialValues?.leaseStart ?? "",
+    leaseExpiry: t?.leaseExpiry ?? initialValues?.leaseExpiry ?? "",
+    leaseDuration: (t?.leaseDuration ?? initialValues?.leaseDuration ?? "") as LeaseDuration | "",
+    vacatingDate: t?.vacatingDate ?? "",
+    maxOccupants: (t?.maxOccupants ?? initialValues?.maxOccupants)?.toString() ?? "",
+    lastRentIncreaseDate: t?.lastRentIncreaseDate ?? "",
+    rentAmount: t?.rentAmount?.toString() ?? initialValues?.rentAmount?.toString() ?? "",
+    rentFrequency: (t?.rentFrequency ?? initialValues?.rentFrequency ?? "Weekly") as RentFrequency,
+    rentCycleStartDay: (t?.rentCycleStartDay ?? initialValues?.rentCycleStartDay ?? (t?.leaseStart ? weekdayName(t.leaseStart) : "Mon")) as Weekday,
     rentCycleStartDayEffectiveFrom:
-      tenant?.rentCycleStartDayEffectiveFrom ??
+      t?.rentCycleStartDayEffectiveFrom ??
       initialValues?.rentCycleStartDayEffectiveFrom ??
-      tenant?.leaseStart ??
+      t?.leaseStart ??
       todayISO(),
-    bankReference: tenant?.bankReference ?? "",
-    bankAccountHolder: tenant?.bankAccountHolder ?? "",
-    bondAmount: tenant?.bondAmount?.toString() ?? initialValues?.bondAmount?.toString() ?? "",
-    bondLodgementDate: tenant?.bondLodgementDate ?? "",
-    bondReceiptNumber: tenant?.bondReceiptNumber ?? "",
-    leaseDocumentFileName: tenant?.leaseDocumentFileName ?? initialValues?.leaseDocumentFileName ?? "",
-    leaseDocumentFileData: tenant?.leaseDocumentFileData ?? initialValues?.leaseDocumentFileData ?? "",
-    idProofFileName: tenant?.idProofFileName ?? "",
-    idProofFileData: tenant?.idProofFileData ?? "",
-    bondTransferFileName: tenant?.bondTransferFileName ?? "",
-    bondTransferFileData: tenant?.bondTransferFileData ?? "",
+    bankReference: t?.bankReference ?? "",
+    bankAccountHolder: t?.bankAccountHolder ?? "",
+    bondAmount: t?.bondAmount?.toString() ?? initialValues?.bondAmount?.toString() ?? "",
+    bondLodgementDate: t?.bondLodgementDate ?? "",
+    bondReceiptNumber: t?.bondReceiptNumber ?? "",
+    leaseDocumentFileName: t?.leaseDocumentFileName ?? initialValues?.leaseDocumentFileName ?? "",
+    leaseDocumentFileData: t?.leaseDocumentFileData ?? initialValues?.leaseDocumentFileData ?? "",
+    idProofFileName: t?.idProofFileName ?? "",
+    idProofFileData: t?.idProofFileData ?? "",
+    bondTransferFileName: t?.bondTransferFileName ?? "",
+    bondTransferFileData: t?.bondTransferFileData ?? "",
+    petsAllowed: t?.petsAllowed ?? initialValues?.petsAllowed,
+    petsDescription: t?.petsDescription ?? initialValues?.petsDescription ?? "",
+    additionalLeaseTerms: t?.additionalLeaseTerms ?? initialValues?.additionalLeaseTerms ?? "",
   });
   const [form, setForm] = useState(buildForm);
-  const [additionalTenants, setAdditionalTenants] = useState<ContactPerson[]>(tenant?.additionalTenants ?? []);
+  const [additionalTenants, setAdditionalTenants] = useState<ContactPerson[]>(
+    t?.additionalTenants ?? initialValues?.additionalTenants ?? [],
+  );
   const [tenantDocs, setTenantDocs] = useState<TenantDocument[]>(tenant?.tenantDocuments ?? []);
   // Live preview of the move-out settlement while the vacating date is being picked.
   const settlementPreview =
@@ -9036,7 +9091,7 @@ export function TenantDialog({
         setOpen(o);
         if (o) {
           setForm(buildForm());
-          setAdditionalTenants(tenant?.additionalTenants ?? []);
+          setAdditionalTenants(t?.additionalTenants ?? initialValues?.additionalTenants ?? []);
           setTenantDocs(tenant?.tenantDocuments ?? []);
         }
       }}
@@ -9287,6 +9342,27 @@ export function TenantDialog({
             <Input type="file" accept="application/pdf,image/*" onChange={(e) => onFile("bondTransfer", e.target.files?.[0])} />
             {form.bondTransferFileName && <div className="mt-1 text-xs text-muted-foreground">📎 {form.bondTransferFileName}</div>}
           </Field>
+          <Field label="Pets allowed?">
+            <YesNoSelect value={form.petsAllowed} onChange={(v) => setForm({ ...form, petsAllowed: v })} allowNA />
+          </Field>
+          {form.petsAllowed && (
+            <Field label="Pet details">
+              <Input
+                value={form.petsDescription}
+                placeholder="e.g. 3 dogs — 2 small, 1 medium"
+                onChange={(e) => setForm({ ...form, petsDescription: e.target.value })}
+              />
+            </Field>
+          )}
+          <div className="sm:col-span-2">
+            <Field label="Special terms (carried onto new and renewal agreements)">
+              <Textarea
+                value={form.additionalLeaseTerms}
+                placeholder="Any additional terms agreed with this tenant"
+                onChange={(e) => setForm({ ...form, additionalLeaseTerms: e.target.value })}
+              />
+            </Field>
+          </div>
           <div className="sm:col-span-2">
             <TenantDocumentsEditor value={tenantDocs} onChange={setTenantDocs} />
           </div>
@@ -9324,6 +9400,9 @@ export function TenantDialog({
                 // null (not undefined) so clearing the date actually clears the column.
                 vacatingDate: form.vacatingDate || null,
                 maxOccupants: form.maxOccupants ? parseInt(form.maxOccupants, 10) : null,
+                petsAllowed: form.petsAllowed,
+                petsDescription: form.petsAllowed ? form.petsDescription.trim() || null : null,
+                additionalLeaseTerms: form.additionalLeaseTerms.trim() || null,
                 leaseDuration: (form.leaseDuration || undefined) as LeaseDuration | undefined,
                 lastRentIncreaseDate: form.lastRentIncreaseDate || undefined,
                 rentAmount,
