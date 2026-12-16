@@ -158,6 +158,8 @@ function DashboardPage() {
             loans={scopedLoans}
             loanStatements={state.loanStatements ?? []}
             insurancePolicies={scopedInsurancePolicies}
+            invoices={state.invoices}
+            rentChanges={state.rentChanges}
           />
         }
         headerRight={

@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { CalendarCheck2, Landmark, Plus, Settings2, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { CalendarCheck2, Landmark, Paperclip, Plus, Settings2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { BillDetailDialog } from "@/components/BillDetailDialog";
 import { AddBillDialog } from "@/components/AddBillDialog";
 import { AddTransactionDialog } from "@/components/AddTransactionDialog";
@@ -28,6 +34,15 @@ import {
   type TrackerSlot,
 } from "@/lib/fyBillTracker";
 import { propertyLabel } from "@/lib/format";
+import { openBillDocument } from "@/lib/files";
+import {
+  invoiceStatusMap,
+  matchRechargeInvoices,
+  slotDocuments,
+  slotRecharge,
+  type RechargeInfo,
+  type SlotDocument,
+} from "@/lib/trackerRecharge";
 import type {
   BillScheduleFrequency,
   BillScheduleLine,
@@ -91,6 +106,87 @@ function loanSlotText(slot: TrackerSlot): string {
   }
 }
 
+const RECHARGE_CLASS: Record<RechargeInfo["state"], string> = {
+  paid: "text-emerald-700 dark:text-emerald-300",
+  part: "text-amber-700 dark:text-amber-300",
+  unpaid: "text-amber-700 dark:text-amber-300",
+  invoiced: "text-foreground/80",
+  not_invoiced: "text-destructive",
+  no_recharge: "text-muted-foreground",
+};
+
+function rechargeText(r: RechargeInfo): string {
+  switch (r.state) {
+    case "paid":
+      return `Tenant paid ${money(r.amount)}`;
+    case "part":
+      return `Invoiced ${money(r.amount)} · part paid`;
+    case "unpaid":
+      return `Invoiced ${money(r.amount)} · not paid`;
+    case "invoiced":
+      return `Invoiced ${money(r.amount)}`;
+    case "not_invoiced":
+      return "Not invoiced to tenant";
+    case "no_recharge":
+      return "Not recharged";
+  }
+}
+
+export function RechargeLine({ info }: { info?: RechargeInfo }) {
+  if (!info) return null;
+  return (
+    <span
+      className={`mt-0.5 block truncate rounded bg-background/70 px-1 text-[10px] font-medium ${RECHARGE_CLASS[info.state]}`}
+      title={
+        info.state === "not_invoiced"
+          ? "Open the bill and tick Recharge to tenant on the usage line, or say no recharge is needed"
+          : info.invoices.map((i) => `${i.chargeType} invoice ${money(i.amountDue)} issued ${i.dateIssued}, due ${i.dueDate}`).join("\n") || undefined
+      }
+    >
+      {rechargeText(info)}
+    </span>
+  );
+}
+
+/** Opens the document(s) behind a chip — the bill PDF, or the agent statement a payment was read
+ * off. One document opens straight away; several give a short list to pick from. */
+export function DocButton({ docs }: { docs: SlotDocument[] }) {
+  if (docs.length === 0) return null;
+  const cls =
+    "absolute right-1 top-1 rounded p-0.5 text-current opacity-70 transition-opacity hover:bg-background/80 hover:opacity-100";
+  if (docs.length === 1) {
+    const d = docs[0];
+    return (
+      <button
+        type="button"
+        className={cls}
+        aria-label={`Open ${d.label}`}
+        title={`Open ${d.label}${d.fileName ? ` (${d.fileName})` : ""}`}
+        onClick={() => void openBillDocument(d.fileName, d.fileData)}
+      >
+        <Paperclip className="h-3.5 w-3.5" />
+      </button>
+    );
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className={cls} aria-label={`Open documents (${docs.length})`} title="Open a document">
+          <Paperclip className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {docs.map((d) => (
+          <DropdownMenuItem key={d.fileData} onSelect={() => void openBillDocument(d.fileName, d.fileData)}>
+            <Paperclip className="mr-2 h-3.5 w-3.5" />
+            <span className="max-w-[16rem] truncate">{d.label}{d.fileName ? ` — ${d.fileName}` : ""}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function slotText(slot: TrackerSlot, row: TrackerRow): string {
   const rent = row.line.type === "Rent";
   switch (slot.state) {
@@ -140,6 +236,15 @@ export function FyBillTracker({
   const unassigned = rows.filter((r) => r.dwelling?.unassigned).length;
   const loanRows = buildLoanTrackerRows({ loans, statements: state.loanStatements ?? [], fy });
   const fyOptions = buildFyOptions(4);
+  // Which tenant invoice each recharged bill line raised, and whether the tenant has paid it.
+  const invoices = state.invoices ?? [];
+  const matched = useMemo(() => matchRechargeInvoices(bills, expenses, invoices), [bills, expenses, invoices]);
+  const statuses = useMemo(
+    () => invoiceStatusMap(tenants, ledger, invoices, state.rentChanges ?? []),
+    [tenants, ledger, invoices, state.rentChanges],
+  );
+  const rechargeFor = (slotBills: PropertyBill[], slotExpenses: Expense[], type: string) =>
+    slotRecharge(slotBills, slotExpenses, matched, statuses, { isWater: type === "Water", hasTenant: tenants.length > 0 });
 
   return (
     <Card>
@@ -185,7 +290,12 @@ export function FyBillTracker({
               )}
             </div>
             {row.slots.length === 1 && row.slots[0].bills.length > 1 ? (
-              <InstalmentChips slot={row.slots[0]} fy={fy} property={property} />
+              <InstalmentChips
+                slot={row.slots[0]}
+                fy={fy}
+                property={property}
+                rechargeFor={(b) => rechargeFor([b], [], row.line.type)}
+              />
             ) : (
             <div
               className={
@@ -202,6 +312,7 @@ export function FyBillTracker({
                   slot={slot}
                   row={row}
                   property={property}
+                  recharge={row.line.type === "Rent" ? undefined : rechargeFor(slot.bills, slot.expenses, row.line.type)}
                   onAddBill={() => setAddBillType(row.line.type as BillType)}
                 />
               ))}
@@ -248,20 +359,49 @@ function Slot({
   slot,
   row,
   property,
+  recharge,
   onAddBill,
 }: {
   slot: TrackerSlot;
   row: TrackerRow;
   property: Property;
+  recharge?: RechargeInfo;
+  onAddBill: () => void;
+}) {
+  const docs = slotDocuments(slot);
+  const chip = <SlotChip slot={slot} row={row} property={property} recharge={recharge} hasDocs={docs.length > 0} onAddBill={onAddBill} />;
+  if (docs.length === 0) return chip;
+  return (
+    <div className="relative">
+      {chip}
+      <DocButton docs={docs} />
+    </div>
+  );
+}
+
+function SlotChip({
+  slot,
+  row,
+  property,
+  recharge,
+  hasDocs,
+  onAddBill,
+}: {
+  slot: TrackerSlot;
+  row: TrackerRow;
+  property: Property;
+  recharge?: RechargeInfo;
+  hasDocs: boolean;
   onAddBill: () => void;
 }) {
   const body = (
     <>
       <span className="block text-[10px] uppercase tracking-wide opacity-70">{slot.label === "FY" ? "Year" : slot.label}</span>
       <span className="block truncate font-medium">{slotText(slot, row)}</span>
+      <RechargeLine info={recharge} />
     </>
   );
-  const cls = `w-full rounded-md border px-2 py-1.5 text-left text-xs ${STATE_CLASS[slot.state]}`;
+  const cls = `w-full rounded-md border px-2 py-1.5 text-left text-xs ${hasDocs ? "pr-6" : ""} ${STATE_CLASS[slot.state]}`;
   const title = [
     ...slot.bills.map((b) => `${b.label ?? b.billType} — ${money(b.amount)} due ${b.dueDate} (${b.status})`),
     ...slot.expenses.map((e) => `${e.itemName} — ${money(e.cost)} on ${e.paidDate ?? e.date}`),
@@ -313,22 +453,33 @@ function Slot({
 
 /** A yearly bill paid by instalments: one chip per instalment, marking those due outside this FY
  * (a land tax plan running Apr–Dec straddles 30 June). */
-function InstalmentChips({ slot, fy, property }: { slot: TrackerSlot; fy: string; property: Property }) {
+function InstalmentChips({
+  slot,
+  fy,
+  property,
+  rechargeFor,
+}: {
+  slot: TrackerSlot;
+  fy: string;
+  property: Property;
+  rechargeFor: (b: PropertyBill) => RechargeInfo | undefined;
+}) {
   const { start, end } = fyRange(fy);
   return (
     <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-5">
       {slot.bills.map((b) => {
         const chip = billChip(b);
         const where = b.dueDate < start ? " · prev FY" : b.dueDate > end ? " · next FY" : "";
+        const docs = slotDocuments({ bills: [b], expenses: [] });
         return (
+          <div key={b.id} className="relative">
           <BillDetailDialog
-            key={b.id}
             bill={b}
             propertyLabel={propertyLabel(property)}
             trigger={
               <button
                 type="button"
-                className={`w-full rounded-md border px-2 py-1.5 text-left text-xs transition-opacity hover:opacity-80 ${STATE_CLASS[chip.state]}`}
+                className={`w-full rounded-md border px-2 py-1.5 text-left text-xs transition-opacity hover:opacity-80 ${docs.length ? "pr-6" : ""} ${STATE_CLASS[chip.state]}`}
                 title={`${b.label ?? b.billType} — ${money(b.amount)} due ${b.dueDate} (${b.status})`}
               >
                 <span className="block text-[10px] uppercase tracking-wide opacity-70">
@@ -336,9 +487,12 @@ function InstalmentChips({ slot, fy, property }: { slot: TrackerSlot; fy: string
                   {where}
                 </span>
                 <span className="block truncate font-medium">{chip.text}</span>
+                <RechargeLine info={rechargeFor(b)} />
               </button>
             }
           />
+          <DocButton docs={docs} />
+          </div>
         );
       })}
     </div>

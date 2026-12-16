@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { AlertTriangle, ArrowRightLeft, ChevronLeft, ChevronRight, ClipboardList, Pencil } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -6,7 +6,14 @@ import { Button } from "@/components/ui/button";
 import { BillDetailDialog } from "@/components/BillDetailDialog";
 import { AddTransactionDialog } from "@/components/AddTransactionDialog";
 import { QuickLoanEditDialog } from "@/components/QuickLoanEditDialog";
-import { STATE_CLASS, money, shortDate } from "@/components/FyBillTracker";
+import { DocButton, RechargeLine, STATE_CLASS, money, shortDate } from "@/components/FyBillTracker";
+import {
+  invoiceStatusMap,
+  matchRechargeInvoices,
+  slotDocuments,
+  slotRecharge,
+  type RechargeInfo,
+} from "@/lib/trackerRecharge";
 import { BILL_LINE_LABEL } from "@/lib/fyBillTracker";
 import { todayISO } from "@/lib/calculations";
 import { propertyLabel } from "@/lib/format";
@@ -26,8 +33,25 @@ import type {
   LoanStatement,
   Property,
   PropertyBill,
+  RentChange,
   Tenant,
+  TenantInvoice,
 } from "@/lib/types";
+
+/** Where one bill/payment stands with the tenant (see slotRecharge) — undefined for nothing to say. */
+type RechargeFor = (e: PaymentEvent, billType: string, property: Property) => RechargeInfo | undefined;
+
+/** Puts the paperclip (open the bill / agent statement) in the corner of a pill when it has one. */
+function WithDocs({ e, children }: { e: PaymentEvent; children: React.ReactNode }) {
+  const docs = slotDocuments({ bills: e.bill ? [e.bill] : [], expenses: e.expense ? [e.expense] : [] });
+  if (docs.length === 0) return <>{children}</>;
+  return (
+    <div className="relative [&_.pill]:pr-6">
+      {children}
+      <DocButton docs={docs} />
+    </div>
+  );
+}
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const monthTitle = (m: string) => `${MONTH_NAMES[parseInt(m.slice(5, 7), 10) - 1]} ${m.slice(0, 4)}`;
@@ -35,7 +59,7 @@ const last4 = (s?: string) => (s ? ` ····${s.slice(-4)}` : "");
 
 function Pill({ state, children, title }: { state: PaymentEvent["state"]; children: React.ReactNode; title?: string }) {
   return (
-    <span className={`block w-full rounded border px-1.5 py-1 text-left leading-tight ${STATE_CLASS[state]}`} title={title}>
+    <span className={`pill block w-full rounded border px-1.5 py-1 text-left leading-tight ${STATE_CLASS[state]}`} title={title}>
       {children}
     </span>
   );
@@ -56,7 +80,17 @@ function eventText(e: PaymentEvent): string {
   }
 }
 
-function BillCellView({ cell, property }: { cell?: BillCell; property: Property }) {
+function BillCellView({
+  cell,
+  property,
+  billType,
+  rechargeFor,
+}: {
+  cell?: BillCell;
+  property: Property;
+  billType: string;
+  rechargeFor: RechargeFor;
+}) {
   if (!cell) return <span className="text-muted-foreground">—</span>;
   if (cell.status !== "expected") {
     return <Pill state="na">{cell.status === "not_taken" ? "Not taken" : "N/A"}</Pill>;
@@ -65,31 +99,35 @@ function BillCellView({ cell, property }: { cell?: BillCell; property: Property 
     <div className="space-y-1">
       {cell.thisMonth.map((e, i) =>
         e.bill ? (
-          <BillDetailDialog
-            key={e.bill.id}
-            bill={e.bill}
-            propertyLabel={propertyLabel(property)}
-            trigger={
-              <button type="button" className="block w-full transition-opacity hover:opacity-80">
-                <Pill state={e.state} title={e.label}>
-                  {e.label ? <span className="block text-[10px] opacity-70">{e.label}</span> : null}
-                  {eventText(e)}
-                </Pill>
-              </button>
-            }
-          />
+          <WithDocs key={e.bill.id} e={e}>
+            <BillDetailDialog
+              bill={e.bill}
+              propertyLabel={propertyLabel(property)}
+              trigger={
+                <button type="button" className="block w-full transition-opacity hover:opacity-80">
+                  <Pill state={e.state} title={e.label}>
+                    {e.label ? <span className="block text-[10px] opacity-70">{e.label}</span> : null}
+                    {eventText(e)}
+                    <RechargeLine info={rechargeFor(e, billType, property)} />
+                  </Pill>
+                </button>
+              }
+            />
+          </WithDocs>
         ) : e.expense ? (
-          <AddTransactionDialog
-            key={e.expense.id}
-            expense={e.expense}
-            trigger={
-              <button type="button" className="block w-full transition-opacity hover:opacity-80">
-                <Pill state={e.state} title={e.label}>
-                  {eventText(e)}
-                </Pill>
-              </button>
-            }
-          />
+          <WithDocs key={e.expense.id} e={e}>
+            <AddTransactionDialog
+              expense={e.expense}
+              trigger={
+                <button type="button" className="block w-full transition-opacity hover:opacity-80">
+                  <Pill state={e.state} title={e.label}>
+                    {eventText(e)}
+                    <RechargeLine info={rechargeFor(e, billType, property)} />
+                  </Pill>
+                </button>
+              }
+            />
+          </WithDocs>
         ) : (
           <Pill key={i} state={e.state} title={e.label}>
             {eventText(e)}
@@ -113,25 +151,35 @@ function BillCellView({ cell, property }: { cell?: BillCell; property: Property 
   );
 }
 
-function OtherBillsView({ events, property }: { events: PaymentEvent[]; property: Property }) {
+function OtherBillsView({
+  events,
+  property,
+  rechargeFor,
+}: {
+  events: PaymentEvent[];
+  property: Property;
+  rechargeFor: RechargeFor;
+}) {
   if (events.length === 0) return <span className="text-muted-foreground">None</span>;
   return (
     <div className="space-y-1">
       {events.map((e) =>
         e.bill ? (
-          <BillDetailDialog
-            key={e.bill.id}
-            bill={e.bill}
-            propertyLabel={propertyLabel(property)}
-            trigger={
-              <button type="button" className="block w-full transition-opacity hover:opacity-80">
-                <Pill state={e.state} title={e.label}>
-                  <span className="block truncate text-[10px] opacity-70">{e.label}</span>
-                  {eventText(e)}
-                </Pill>
-              </button>
-            }
-          />
+          <WithDocs key={e.bill.id} e={e}>
+            <BillDetailDialog
+              bill={e.bill}
+              propertyLabel={propertyLabel(property)}
+              trigger={
+                <button type="button" className="block w-full transition-opacity hover:opacity-80">
+                  <Pill state={e.state} title={e.label}>
+                    <span className="block truncate text-[10px] opacity-70">{e.label}</span>
+                    {eventText(e)}
+                    <RechargeLine info={rechargeFor(e, e.bill.billType, property)} />
+                  </Pill>
+                </button>
+              }
+            />
+          </WithDocs>
         ) : null,
       )}
     </div>
@@ -234,7 +282,14 @@ function RentCellView({ cell }: { cell: RentCell }) {
           : s.state === "na"
             ? "No tenant"
             : `Expect ${money(s.expected)}`;
-  return <Pill state={s.state}>{text}</Pill>;
+  const docs = slotDocuments(s);
+  if (docs.length === 0) return <Pill state={s.state}>{text}</Pill>;
+  return (
+    <div className="relative [&_.pill]:pr-6">
+      <Pill state={s.state}>{text}</Pill>
+      <DocButton docs={docs} />
+    </div>
+  );
 }
 
 export function MonthlyPaymentsTable(props: {
@@ -246,9 +301,23 @@ export function MonthlyPaymentsTable(props: {
   loans: Loan[];
   loanStatements: LoanStatement[];
   insurancePolicies: InsurancePolicy[];
+  /** Tenant invoices, so recharged bills can show whether the tenant has been invoiced and paid. */
+  invoices?: TenantInvoice[];
+  rentChanges?: RentChange[];
 }) {
   const [month, setMonth] = useState(() => todayISO().slice(0, 7));
   const data = buildMonthlyPayments({ ...props, month });
+  const { bills, expenses, tenants, ledger, invoices = [], rentChanges = [] } = props;
+  const matched = useMemo(() => matchRechargeInvoices(bills, expenses, invoices), [bills, expenses, invoices]);
+  const statuses = useMemo(
+    () => invoiceStatusMap(tenants, ledger, invoices, rentChanges),
+    [tenants, ledger, invoices, rentChanges],
+  );
+  const rechargeFor: RechargeFor = (e, billType, property) =>
+    slotRecharge(e.bill ? [e.bill] : [], e.expense ? [e.expense] : [], matched, statuses, {
+      isWater: billType === "Water",
+      hasTenant: tenants.some((t) => t.propertyId === property.id),
+    });
   if (data.rows.length === 0) return null;
   const { summary } = data;
 
@@ -360,11 +429,11 @@ export function MonthlyPaymentsTable(props: {
                   </td>
                   {data.billColumns.map((t) => (
                     <td key={t} className="border-b px-2 py-2">
-                      <BillCellView cell={r.bills[t]} property={r.property} />
+                      <BillCellView cell={r.bills[t]} property={r.property} billType={t} rechargeFor={rechargeFor} />
                     </td>
                   ))}
                   <td className="border-b px-2 py-2">
-                    <OtherBillsView events={r.otherBills} property={r.property} />
+                    <OtherBillsView events={r.otherBills} property={r.property} rechargeFor={rechargeFor} />
                   </td>
                   <td className="border-b px-2 py-2">
                     <RentCellsView cells={r.rent} />
@@ -377,7 +446,8 @@ export function MonthlyPaymentsTable(props: {
         <p className="text-xs text-muted-foreground">
           Bills show what falls due in {monthTitle(month)} (or the next one); ⚠ flags a bill missing or overdue earlier
           this financial year. A loan repayment shows "unconfirmed" once its date has passed until a loan statement (or a
-          recorded repayment) confirms it. Open a property for its full FY bills view.
+          recorded repayment) confirms it. Water bills also show whether the tenant has been invoiced for usage and paid; 📎 opens the bill or agent
+          statement. Open a property for its full FY bills view.
         </p>
       </CardContent>
     </Card>

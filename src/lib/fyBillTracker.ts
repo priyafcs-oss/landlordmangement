@@ -59,6 +59,8 @@ export interface TrackerSlot {
   date?: string;
   bills: PropertyBill[];
   expenses: Expense[];
+  /** Rent slots: the rent payments counted here (so their agent statements can be opened). */
+  ledger?: LedgerEntry[];
   /** Everything already paid in this slot — set even while part of it is still due. */
   paid?: number;
   /** Covered by one payment for the whole year, made in an earlier slot. */
@@ -411,6 +413,7 @@ function rentRow(fy: string, ledger: LedgerEntry[], periods: TenancyPeriod[], to
       state: "upcoming",
       bills: [],
       expenses: [],
+      ledger: entries,
       expected: Math.round(expected * 100) / 100,
       amount: received,
       date: entries.map((e) => e.date).sort().at(-1),
