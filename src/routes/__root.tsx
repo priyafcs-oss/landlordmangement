@@ -16,6 +16,7 @@ import { StoreProvider } from "@/lib/store";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/AppSidebar";
 import { AppHeader } from "@/components/AppHeader";
+import { MobileBottomNav } from "@/components/MobileBottomNav";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthGate } from "@/components/AuthGate";
 import { isPublicPath } from "@/lib/publicPaths";
@@ -67,7 +68,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      // viewport-fit=cover lets the installed app draw under the iPhone notch/home bar; layouts
+      // pad themselves with env(safe-area-inset-*) where it matters (dialogs, bottom nav).
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      // Installable to the home screen as a full-screen app (manifest.webmanifest).
+      { name: "theme-color", content: "#059669" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-title", content: "Landlord OS" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "default" },
       { title: "Dashboard — Landlord OS" },
       {
         name: "description",
@@ -89,6 +98,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     links: [
       { rel: "stylesheet", href: appCss },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "manifest", href: "/manifest.webmanifest" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
     ],
   }),
   shellComponent: RootShell,
@@ -150,14 +161,16 @@ function RootComponent() {
             <AppSidebar />
             <SidebarInset className="min-w-0">
               <AppHeader />
-              <main className="flex-1 overflow-x-hidden">
+              <main className="mobile-bottom-nav-spacer flex-1 overflow-x-hidden">
                 <Outlet />
               </main>
             </SidebarInset>
+            <MobileBottomNav />
           </SidebarProvider>
         </StoreProvider>
       </AuthGate>
-      <Toaster richColors position="bottom-right" />
+      {/* mobileOffset lifts toasts above MobileBottomNav on phones. */}
+      <Toaster richColors position="bottom-right" mobileOffset={{ bottom: "calc(4.5rem + env(safe-area-inset-bottom))" }} />
     </QueryClientProvider>
   );
 }

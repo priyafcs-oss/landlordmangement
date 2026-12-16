@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/select";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Trash2, Plus, Send, Upload, Copy, SlidersHorizontal, CalendarClock, FileSignature, Mail, Download, FileDown, TrendingUp, ChevronDown, ChevronUp, History, RefreshCw, IdCard, ShieldCheck, FileText, TriangleAlert, Pencil } from "lucide-react";
-import { buildTenantLedger, fmtCurrency, todayISO, addDays, dailyRentRate, paidUpToDetails, ausFinancialYear, fyRange, buildFyOptions, formatDateWithWeekday, tenantCycleLabel, type LedgerRow } from "@/lib/calculations";
+import { buildTenantLedger, fmtCurrency, todayISO, addDays, dailyRentRate, paidUpToDetails, ausFinancialYear, fyRange, buildFyOptions, formatDateWithWeekday, tenantCycleLabel, vacateSettlement, type LedgerRow } from "@/lib/calculations";
 import { bucketBy } from "@/lib/group";
 import type { Tenant, Property } from "@/lib/types";
 
@@ -172,6 +172,7 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
   const propertyAddress = tenant.unitAddress || property?.address;
   const history = state.leaseHistory.filter((h) => h.tenantId === tenant.id);
   const rentChanges = state.rentChanges.filter((r) => r.tenantId === tenant.id);
+  const settlement = vacateSettlement(tenant, state.ledger, state.invoices, rentChanges);
   const latestRentChange = [...rentChanges].sort((a, b) => (a.changeDate < b.changeDate ? 1 : -1))[0];
   const isExpiredFixedTerm =
     !!tenant.leaseExpiry && tenant.leaseExpiry < todayISO() && tenant.leaseDuration !== "Periodic";
@@ -212,7 +213,7 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
           </div>
         </div>
 
-        {(tenant.idProofFileName || tenant.bondTransferFileName || latestRentChange) && (
+        {(tenant.idProofFileName || tenant.bondTransferFileName || tenant.tenantDocuments?.length || latestRentChange) && (
           <div className="flex flex-wrap items-center gap-1">
             {tenant.idProofFileName && tenant.idProofFileData && (
               <DocumentLink fileName={tenant.idProofFileName} fileData={tenant.idProofFileData}>
@@ -228,6 +229,13 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
                 </Badge>
               </DocumentLink>
             )}
+            {tenant.tenantDocuments?.map((d) => (
+              <DocumentLink key={d.id} fileName={d.name} fileData={d.data}>
+                <Badge variant="outline" className="gap-1" title={d.name}>
+                  <FileText className="h-3 w-3" /> {d.category}
+                </Badge>
+              </DocumentLink>
+            ))}
             {latestRentChange && (
               <span className="text-xs text-muted-foreground">
                 Previously {fmtCurrency(latestRentChange.oldRent)}/{tenant.rentFrequency} (
@@ -245,6 +253,21 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
               Vacating {tenant.vacatingDate}
               {tenant.vacatingDate < todayISO() ? " (already passed — update once they've moved out)" : ""}.
             </span>
+            {settlement && (
+              <span className="font-medium">
+                {settlement.balance > 0.005
+                  ? `Due by move-out: ${fmtCurrency(settlement.balance)}`
+                  : settlement.balance < -0.005
+                    ? `Paid past move-out — refund ${fmtCurrency(-settlement.balance)}`
+                    : "Fully paid to move-out"}
+                <span className="font-normal text-muted-foreground">
+                  {" "}
+                  (rent to {settlement.vacatingDate} {fmtCurrency(settlement.rentToVacate)} − paid{" "}
+                  {fmtCurrency(settlement.netPaid)}
+                  {tenant.bondAmount ? `; bond held ${fmtCurrency(tenant.bondAmount)}` : ""})
+                </span>
+              </span>
+            )}
           </div>
         )}
 
@@ -486,7 +509,45 @@ function LedgerRowsTable({
   onDelete: (row: LedgerRow) => void;
 }) {
   return (
-    <div className="overflow-x-auto rounded border">
+    <>
+    {/* Phones: one stacked card per row instead of a 6-column table that needs sideways scrolling. */}
+    <ul className="divide-y rounded border sm:hidden">
+      {rows.length === 0 && <li className="p-4 text-center text-sm text-muted-foreground">No transactions in this period.</li>}
+      {rows.map((r) => (
+        <li key={r.id} className={"flex items-start gap-2 p-3 " + (r.isDue ? "bg-muted/30" : "")}>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm">{r.description}</div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+              {r.date}
+              {r.source && r.source !== "manual" && (
+                <Badge variant="outline" className="text-[10px]">
+                  {SOURCE_LABELS[r.source] ?? r.source}
+                </Badge>
+              )}
+              {r.invoiceStatus && (
+                <Badge variant={r.invoiceStatus === "Paid" ? "secondary" : "outline"} className="text-[10px]">
+                  {r.invoiceStatus}
+                </Badge>
+              )}
+            </div>
+          </div>
+          <div className="shrink-0 text-right">
+            <div className={"text-sm font-medium " + (r.credit ? "text-emerald-600" : "")}>
+              {r.credit ? `+${fmtCurrency(r.credit)}` : r.debit ? fmtCurrency(r.debit) : ""}
+            </div>
+            <div className={"text-xs " + (r.balance > 0 ? "text-destructive" : "text-emerald-600")}>
+              Bal {fmtCurrency(r.balance)}
+            </div>
+          </div>
+          {r.canDelete && (r.entryId || r.invoiceId) && (
+            <Button size="icon" variant="ghost" className="shrink-0" aria-label="Delete" onClick={() => onDelete(r)}>
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          )}
+        </li>
+      ))}
+    </ul>
+    <div className="hidden overflow-x-auto rounded border sm:block">
       <table className="w-full text-sm">
         <thead className="bg-muted">
           <tr>
@@ -548,6 +609,7 @@ function LedgerRowsTable({
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 

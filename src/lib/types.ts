@@ -318,6 +318,26 @@ export interface BankAccount {
   notes?: string;
 }
 
+export const TENANT_DOCUMENT_CATEGORIES = [
+  "ID (licence / passport)",
+  "Income proof",
+  "Rental history / reference",
+  "Bank statement",
+  "Application form",
+  "Other",
+] as const;
+export type TenantDocumentCategory = (typeof TENANT_DOCUMENT_CATEGORIES)[number];
+
+/** One file in Tenant.tenantDocuments. `name`/`data` follow the {name, data} shape db.ts offloads
+ * to Storage automatically. */
+export interface TenantDocument {
+  id: string;
+  category: TenantDocumentCategory;
+  name: string;
+  data: string;
+  uploadedAt: string;
+}
+
 export interface Tenant {
   id: string;
   /** Server-set on insert — when this tenant record was created, used by Documents to show
@@ -354,8 +374,9 @@ export interface Tenant {
   /** Set once the tenant has given notice — the date they're actually moving out, distinct from
    * leaseExpiry (a periodic lease has no fixed expiry, but a tenant can still give notice) and
    * from noticePeriod (the contractual notice LENGTH, not this tenancy's own actual move-out
-   * date). Undefined until notice is given. */
-  vacatingDate?: string;
+   * date). Undefined until notice is given. `null` clears it: db.ts drops `undefined` from
+   * updates, so an emptied field must be sent as null to actually clear the column. */
+  vacatingDate?: string | null;
   lastRentIncreaseDate?: string;
   bankReference?: string;
   bankAccountHolder?: string;
@@ -373,7 +394,10 @@ export interface Tenant {
   // differ per tenancy at the same property).
   petsAllowed?: boolean;
   petsDescription?: string;
-  additionalLeaseTerms?: string;
+  /** `null` clears it (see vacatingDate). */
+  additionalLeaseTerms?: string | null;
+  /** Application/onboarding paperwork filed against this tenant — ID, income proof, references. */
+  tenantDocuments?: TenantDocument[] | null;
   /** Co-tenants beyond the primary `name` — the standard NSW form has slots for tenant 2 and 3. */
   additionalTenants?: ContactPerson[];
   bondPaidTo?: "Landlord" | "Agent" | "NSW Fair Trading";
@@ -849,7 +873,39 @@ export interface ProviderDocument {
   expiryDate?: string;
 }
 
-export type EntityType = "Individual" | "Joint" | "Tenants in Common" | "Trust" | "SMSF" | "Company";
+/** Common Australian individual-return categories for personal tax paperwork. */
+export const PERSONAL_DOCUMENT_CATEGORIES = [
+  "Donation / gift receipt",
+  "Income statement / payslip",
+  "Interest & dividend statement",
+  "Private health insurance statement",
+  "Income protection insurance",
+  "Work-related expense",
+  "Self-education",
+  "Medical expense",
+  "Super contribution",
+  "Tax agent / accountant fee",
+  "Notice of assessment",
+  "Other",
+] as const;
+export type PersonalDocumentCategory = (typeof PERSONAL_DOCUMENT_CATEGORIES)[number];
+
+/** Personal (non-property) tax paperwork filed against an Entity — see the Entity page's
+ * "Tax Documents" section. entityId is null only if its entity was deleted. */
+export interface PersonalDocument {
+  id: string;
+  created_at?: string;
+  entityId: string | null;
+  category: PersonalDocumentCategory;
+  title: string;
+  documentDate: string;
+  amount?: number | null;
+  notes?: string | null;
+  fileName?: string | null;
+  fileData?: string | null;
+}
+
+export type EntityType ="Individual" | "Joint" | "Tenants in Common" | "Trust" | "SMSF" | "Company";
 
 /** One owner's share of an entity — e.g. a Joint entity has two owners with a percent split. */
 export interface EntityOwner {
@@ -1472,6 +1528,7 @@ export interface AppState {
   complianceCertificates: ComplianceCertificate[];
   propertyNotes: PropertyNote[];
   providerDocuments: ProviderDocument[];
+  personalDocuments: PersonalDocument[];
   aiConfig: AiConfig;
   landlordProfile: LandlordProfile;
   bills: PropertyBill[];

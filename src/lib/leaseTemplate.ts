@@ -1,4 +1,11 @@
-import { PDFDocument, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFDropdown } from "pdf-lib";
+import {
+  PDFDocument,
+  PDFTextField,
+  PDFCheckBox,
+  PDFRadioGroup,
+  PDFDropdown,
+  StandardFonts,
+} from "pdf-lib";
 import type { LeaseTemplateConfig, LeaseTemplateField } from "./types";
 import { resolveDocumentBytes } from "./files";
 
@@ -179,6 +186,11 @@ export async function fillLeaseTemplate(
     try {
       field = form.getField(mapping.pdfField);
     } catch {
+      if (ourKey === "additionalLeaseTerms") {
+        throw new Error(
+          'The mapped "Additional terms" field no longer exists in the lease template. Remap it or remove the mapping to attach the terms on a separate page.',
+        );
+      }
       continue; // mapped field no longer exists (e.g. the template was re-uploaded/revised)
     }
 
@@ -193,6 +205,12 @@ export async function fillLeaseTemplate(
         field.select(resolveOption(mapping, rawValue));
       }
     } catch (e) {
+      if (ourKey === "additionalLeaseTerms") {
+        throw new Error(
+          'Could not fill the "Additional terms" field. Remap it to a text field or remove the mapping to attach the terms on a separate page.',
+          { cause: e },
+        );
+      }
       console.warn(`[leaseTemplate] failed to fill "${mapping.pdfField}" (for "${ourKey}")`, e);
     }
   }
@@ -214,4 +232,80 @@ export async function appendPdf(baseBytes: Uint8Array, extraFileData: string): P
   const copiedPages = await baseDoc.copyPages(extraDoc, extraDoc.getPageIndices());
   for (const page of copiedPages) baseDoc.addPage(page);
   return baseDoc.save();
+}
+
+/** Adds terms to a dedicated page when the uploaded template has no mapped text field for them. */
+export async function appendAdditionalLeaseTerms(
+  baseBytes: Uint8Array,
+  terms: string,
+): Promise<Uint8Array> {
+  const content = terms.trim();
+  if (!content) return baseBytes;
+
+  const pdfDoc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+  const lastPage = pdfDoc.getPages().at(-1);
+  const { width, height } = lastPage?.getSize() ?? { width: 595.28, height: 841.89 };
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const margin = 48;
+  const fontSize = 11;
+  const lineHeight = 16;
+  const maxWidth = width - margin * 2;
+  let page = pdfDoc.addPage([width, height]);
+  let y = height - margin;
+
+  const addPage = () => {
+    page = pdfDoc.addPage([width, height]);
+    y = height - margin;
+    page.drawText("Additional Lease Terms (continued)", {
+      x: margin,
+      y,
+      size: fontSize,
+      font: boldFont,
+    });
+    y -= lineHeight * 1.5;
+  };
+
+  page.drawText("Additional Lease Terms", { x: margin, y, size: 16, font: boldFont });
+  y -= lineHeight * 2;
+
+  const drawLine = (line: string) => {
+    if (y < margin + lineHeight) addPage();
+    page.drawText(line, { x: margin, y, size: fontSize, font });
+    y -= lineHeight;
+  };
+
+  const wrapLine = (line: string): string[] => {
+    const wrapped: string[] = [];
+    let current = "";
+    for (const word of line.trim().split(/\s+/).filter(Boolean)) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
+        current = candidate;
+        continue;
+      }
+      if (current) wrapped.push(current);
+      current = "";
+      for (const character of word) {
+        if (font.widthOfTextAtSize(current + character, fontSize) > maxWidth && current) {
+          wrapped.push(current);
+          current = character;
+        } else {
+          current += character;
+        }
+      }
+    }
+    if (current) wrapped.push(current);
+    return wrapped;
+  };
+
+  for (const paragraph of content.split(/\r?\n/)) {
+    if (!paragraph.trim()) {
+      y -= lineHeight;
+      continue;
+    }
+    for (const line of wrapLine(paragraph)) drawLine(line);
+  }
+
+  return pdfDoc.save();
 }

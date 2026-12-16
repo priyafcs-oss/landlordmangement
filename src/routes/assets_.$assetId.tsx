@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MobileSectionTabs } from "@/components/MobileSectionTabs";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useStore } from "@/lib/store";
 import { Card, CardContent } from "@/components/ui/card";
@@ -375,7 +376,8 @@ function PropertyAssetPage() {
             </div>
           </div>
         )}
-        <nav className="space-y-3">
+        <MobileSectionTabs items={NAV} value={section} onChange={setSection} />
+        <nav className="hidden space-y-3 sm:block">
           {groups.map((g, i) => {
             const collapsed = g.group ? hoveredGroup !== g.group : false;
             return (

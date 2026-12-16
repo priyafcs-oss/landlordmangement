@@ -21,7 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Building2, Pencil, Plus, Trash2, RefreshCw, FileText, History, Receipt, ExternalLink, CheckCircle2, ChevronDown, ChevronUp, ChevronRight, X, Video as VideoIcon, Sparkles, TrendingUp, TriangleAlert, ArrowRight, Search, Calculator, Eye, Landmark, Info, Download, Lock } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
-import { fmtCurrency, todayISO, addDays, addMonths, leaseEndDate, ausFinancialYear, fyRange, buildDepreciationSchedule, itemAnnualClaims, buildFyOptions, expenseCategoryToTaxCategory, fmtModified, likelyRentTenantId, RENT_INCOME_CATEGORY, estimateLoanInterest, annualInterestOf, defaultMethodForDivision, methodAfterDivisionChange, daysBetween, weekdayName } from "@/lib/calculations";
+import { fmtCurrency, todayISO, addDays, addMonths, leaseEndDate, ausFinancialYear, fyRange, buildDepreciationSchedule, itemAnnualClaims, buildFyOptions, expenseCategoryToTaxCategory, fmtModified, likelyRentTenantId, RENT_INCOME_CATEGORY, estimateLoanInterest, annualInterestOf, defaultMethodForDivision, methodAfterDivisionChange, daysBetween, weekdayName, vacateSettlement } from "@/lib/calculations";
 import { SortableTh, toggleSort, type SortState } from "@/components/SortableTh";
 import { lookupAtoEffectiveLife, ATO_EFFECTIVE_LIFE_LABELS } from "@/lib/atoEffectiveLife";
 import { findMatchingUnpaidBill, findDuplicateLedgerEntry, findDuplicateRecord, findDuplicateDepreciationReport } from "@/lib/billMatch";
@@ -38,8 +38,10 @@ import {
   type AgreementFeeTerms,
 } from "@/lib/feeVerification";
 import type { Property, Tenant, RentFrequency, LeaseDuration, RepaymentFrequency, AiIntakeProposal, TenantLeaseProposalPayload, RentLedgerProposalPayload, PropertyDetailProposalPayload, BillProposalPayload, ExpenseProposalPayload, RentChange, LeaseHistory, ContactPerson, Provider, ProviderAgreement, ProviderRole, FeeFrequency, DepreciationItem, DepreciationReportProposalPayload, UnclassifiedProposalPayload, LoanDocumentProposalPayload, LoanStatementProposalPayload, LoanStatementLineItem, BankStatementProposalPayload, PropertySaleProposalPayload, AgencyAgreementProposalPayload, Loan, Expense, LedgerEntry, PropertyUnit, Entity, ExpenseCategory,
-Weekday,
-} from "@/lib/types";import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, PROVIDER_ROLE_LABELS } from "@/lib/types";
+Weekday, TenantDocument,
+} from "@/lib/types";
+import { TenantDocumentsEditor } from "@/components/TenantDocumentsEditor";
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, PROVIDER_ROLE_LABELS } from "@/lib/types";
 import { toast } from "sonner";
 import { BillsBoard } from "@/components/BillsBoard";
 import { AddBillDialog } from "@/components/AddBillDialog";
@@ -48,7 +50,13 @@ import { EditLedgerRowDialog } from "@/components/EditLedgerRowDialog";
 import { AddDepreciationReportDialog } from "@/components/AddDepreciationReportDialog";
 import { DocumentReviewCard, ReviewLaterContext, ReparseContext } from "@/components/DocumentReviewCard";
 import { Checkbox } from "@/components/ui/checkbox";
-import { fillLeaseTemplate, toDDMMYYYY, appendPdf, SMOKE_ALARM_BATTERY_TYPES } from "@/lib/leaseTemplate";
+import {
+  fillLeaseTemplate,
+  toDDMMYYYY,
+  appendPdf,
+  appendAdditionalLeaseTerms,
+  SMOKE_ALARM_BATTERY_TYPES,
+} from "@/lib/leaseTemplate";
 import { downloadBlob } from "@/lib/emailPdf";
 import { supabase } from "@/integrations/supabase/client";
 import { openBillDocument, readFileAsDataUrl } from "@/lib/files";
@@ -5437,7 +5445,7 @@ function YesNoSelect({
  */
 export function LeaseAgreementWizard({
   property,
-  tenant,
+  tenant: tenantProp,
   children,
 }: {
   property: Property;
@@ -5446,6 +5454,11 @@ export function LeaseAgreementWizard({
 }) {
   const { state, updateProperty, addTenant, updateTenant, updateLandlordProfile } = useStore();
   const [open, setOpen] = useState(false);
+  // Opened from the property (no tenant yet), step 2 creates the tenant. Remember that id so going
+  // Back and pressing Next again UPDATES that tenant instead of adding a duplicate each time,
+  // which left the entered special terms on a stray copy and the form blank on reopen.
+  const [createdTenantId, setCreatedTenantId] = useState<string | null>(null);
+  const tenant = tenantProp ?? (createdTenantId ? state.tenants.find((t) => t.id === createdTenantId) : undefined);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [generating, setGenerating] = useState(false);
   const [generatedBlob, setGeneratedBlob] = useState<Blob | null>(null);
@@ -5502,15 +5515,19 @@ export function LeaseAgreementWizard({
     () => state.landlordProfile.additionalLandlords ?? [],
   );
   const [additionalTenants, setAdditionalTenants] = useState<ContactPerson[]>(() => tenant?.additionalTenants ?? []);
+  const [tenantDocs, setTenantDocs] = useState<TenantDocument[]>(() => tenant?.tenantDocuments ?? []);
 
   const onOpenChange = (o: boolean) => {
     setOpen(o);
     if (o) {
+      // A fresh open from the property starts a fresh tenancy; `tenant` below is tenantProp then.
+      setCreatedTenantId(null);
       setStep(1);
       setPremises(buildPremises());
       setLeaseForm(buildLeaseForm());
       setAdditionalLandlords(state.landlordProfile.additionalLandlords ?? []);
-      setAdditionalTenants(tenant?.additionalTenants ?? []);
+      setAdditionalTenants(tenantProp?.additionalTenants ?? []);
+      setTenantDocs(tenantProp?.tenantDocuments ?? []);
       setGeneratedBlob(null);
     }
   };
@@ -5583,14 +5600,16 @@ export function LeaseAgreementWizard({
       leaseDuration: leaseForm.leaseDuration,
       petsAllowed: leaseForm.petsAllowed,
       petsDescription: leaseForm.petsAllowed ? leaseForm.petsDescription || undefined : undefined,
-      additionalLeaseTerms: leaseForm.additionalLeaseTerms || undefined,
+      // null (not undefined) so clearing the terms actually clears them in the database.
+      additionalLeaseTerms: leaseForm.additionalLeaseTerms.trim() ? leaseForm.additionalLeaseTerms : null,
+      tenantDocuments: tenantDocs.length ? tenantDocs : tenant?.tenantDocuments?.length ? null : undefined,
       additionalTenants: cleanedAdditionalTenants.length ? cleanedAdditionalTenants : undefined,
       landlordConsentsToElectronicService: leaseForm.landlordConsentsToElectronicService,
       tenantConsentsToElectronicService: leaseForm.tenantConsentsToElectronicService,
       propertyId: property.id,
     };
     if (tenant) updateTenant(tenant.id, patch);
-    else addTenant(patch);
+    else setCreatedTenantId(addTenant(patch));
 
     const cleanedAdditionalLandlords = additionalLandlords.filter((l) => l.name.trim());
     updateLandlordProfile({ additionalLandlords: cleanedAdditionalLandlords });
@@ -5665,7 +5684,15 @@ export function LeaseAgreementWizard({
     }
     setGenerating(true);
     try {
-      let bytes = await fillLeaseTemplate(state.leaseTemplate, buildValues());
+      const values = buildValues();
+      let bytes = await fillLeaseTemplate(state.leaseTemplate, values);
+      const termsFieldName = state.leaseTemplate.mapping.additionalLeaseTerms?.pdfField;
+      const termsFieldIsText = state.leaseTemplate.fields.some(
+        (field) => field.name === termsFieldName && field.type === "text",
+      );
+      if (typeof values.additionalLeaseTerms === "string" && !termsFieldIsText) {
+        bytes = await appendAdditionalLeaseTerms(bytes, values.additionalLeaseTerms);
+      }
       if (state.tenantInfoStatement) {
         bytes = await appendPdf(bytes, state.tenantInfoStatement.fileData);
       }
@@ -6112,6 +6139,8 @@ export function LeaseAgreementWizard({
                 placeholder="Any additional terms or conditions, added as a separate section."
               />
             </Field>
+
+            <TenantDocumentsEditor value={tenantDocs} onChange={setTenantDocs} />
           </div>
         )}
 
@@ -8310,7 +8339,7 @@ export function PropertyFeeVerificationTab({
           No rent collected and no agent fees posted for {fy === "all" ? "this property" : `FY ${fy}`}.
         </div>
       ) : (
-        <div className="overflow-hidden rounded border">
+        <div className="overflow-x-auto rounded border">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b bg-muted/40 text-left text-muted-foreground">
@@ -8851,6 +8880,12 @@ export function TenantDialog({
   });
   const [form, setForm] = useState(buildForm);
   const [additionalTenants, setAdditionalTenants] = useState<ContactPerson[]>(tenant?.additionalTenants ?? []);
+  const [tenantDocs, setTenantDocs] = useState<TenantDocument[]>(tenant?.tenantDocuments ?? []);
+  // Live preview of the move-out settlement while the vacating date is being picked.
+  const settlementPreview =
+    tenant && form.vacatingDate
+      ? vacateSettlement(tenant, state.ledger, state.invoices, state.rentChanges, form.vacatingDate)
+      : null;
   const updateAdditionalTenant = (idx: number, patch: Partial<ContactPerson>) =>
     setAdditionalTenants((rows) => rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   const addAdditionalTenant = () => setAdditionalTenants((rows) => [...rows, { name: "" }]);
@@ -8892,6 +8927,7 @@ export function TenantDialog({
         if (o) {
           setForm(buildForm());
           setAdditionalTenants(tenant?.additionalTenants ?? []);
+          setTenantDocs(tenant?.tenantDocuments ?? []);
         }
       }}
     >
@@ -9022,6 +9058,16 @@ export function TenantDialog({
               value={form.vacatingDate}
               onChange={(e) => setForm({ ...form, vacatingDate: e.target.value })}
             />
+            {settlementPreview && (
+              <div className="mt-1 text-[11px] text-muted-foreground">
+                {settlementPreview.balance > 0.005
+                  ? `Tenant will owe ${fmtCurrency(settlementPreview.balance)} by this date`
+                  : settlementPreview.balance < -0.005
+                    ? `Paid past this date — refund ${fmtCurrency(-settlementPreview.balance)}`
+                    : "Fully paid up to this date"}{" "}
+                (paid up to {settlementPreview.paidUpTo}).
+              </div>
+            )}
           </Field>
           <Field label="Last rent increase date">
             <Input
@@ -9122,6 +9168,9 @@ export function TenantDialog({
             <Input type="file" accept="application/pdf,image/*" onChange={(e) => onFile("bondTransfer", e.target.files?.[0])} />
             {form.bondTransferFileName && <div className="mt-1 text-xs text-muted-foreground">📎 {form.bondTransferFileName}</div>}
           </Field>
+          <div className="sm:col-span-2">
+            <TenantDocumentsEditor value={tenantDocs} onChange={setTenantDocs} />
+          </div>
         </div>
         <DialogFooter>
           <Button
@@ -9153,7 +9202,8 @@ export function TenantDialog({
                 propertyId,
                 leaseStart: form.leaseStart || undefined,
                 leaseExpiry: form.leaseExpiry || undefined,
-                vacatingDate: form.vacatingDate || undefined,
+                // null (not undefined) so clearing the date actually clears the column.
+                vacatingDate: form.vacatingDate || null,
                 leaseDuration: (form.leaseDuration || undefined) as LeaseDuration | undefined,
                 lastRentIncreaseDate: form.lastRentIncreaseDate || undefined,
                 rentAmount,
@@ -9171,6 +9221,7 @@ export function TenantDialog({
                 idProofFileData: form.idProofFileData || undefined,
                 bondTransferFileName: form.bondTransferFileName || undefined,
                 bondTransferFileData: form.bondTransferFileData || undefined,
+                tenantDocuments: tenantDocs.length ? tenantDocs : tenant?.tenantDocuments?.length ? null : undefined,
                 additionalTenants: additionalTenants.filter((t) => t.name.trim()).length
                   ? additionalTenants.filter((t) => t.name.trim())
                   : undefined,

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MobileSectionTabs } from "@/components/MobileSectionTabs";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,7 +22,9 @@ import {
   PanelLeftOpen,
   Wallet,
   FileUp,
+  FolderOpen,
 } from "lucide-react";
+import { PersonalTaxDocuments } from "@/components/PersonalTaxDocuments";
 import { usePersistedToggle } from "@/lib/hooks";
 import { LedgerTab } from "@/routes/transactions";
 import { BillsBoard } from "@/components/BillsBoard";
@@ -41,7 +44,7 @@ export const Route = createFileRoute("/entities_/$entityId")({
   component: EntityDetailPage,
 });
 
-type Section = "overview" | "transactions" | "bills" | "bankAccounts" | "details";
+type Section = "overview" | "transactions" | "bills" | "bankAccounts" | "taxDocuments" | "details";
 
 const NAV: {
   section: Section;
@@ -53,6 +56,7 @@ const NAV: {
   { section: "transactions", label: "Transactions", icon: Receipt, group: "Finance" },
   { section: "bills", label: "Bills", icon: FileText, group: "Finance" },
   { section: "bankAccounts", label: "Bank Accounts", icon: Wallet, group: "Finance" },
+  { section: "taxDocuments", label: "Tax Documents", icon: FolderOpen, group: "Personal" },
   { section: "details", label: "Entity Details", icon: Building2 },
 ];
 
@@ -183,7 +187,8 @@ function EntityDetailPage() {
             </div>
           </div>
         )}
-        <nav className="space-y-3">
+        <MobileSectionTabs items={NAV} value={section} onChange={setSection} />
+        <nav className="hidden space-y-3 sm:block">
           {groups.map((g, i) => {
             const collapsed = g.group ? collapsedGroups.has(g.group) : false;
             return (
@@ -245,6 +250,7 @@ function EntityDetailPage() {
         {section === "bankAccounts" && (
           <EntityBankAccountsTab entity={entity} propertyIds={propertyIds} />
         )}
+        {section === "taxDocuments" && <PersonalTaxDocuments entity={entity} />}
         {section === "details" && <EntityDetailsTab entity={entity} />}
       </div>
     </div>

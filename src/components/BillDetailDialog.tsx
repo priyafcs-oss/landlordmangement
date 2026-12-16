@@ -7,7 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { CheckCircle2, Trash2, Pencil, Mail, RefreshCw } from "lucide-react";
+import { CheckCircle2, Trash2, Pencil, Mail, RefreshCw, Upload } from "lucide-react";
+import { readFileAsDataUrl } from "@/lib/files";
 import { toast } from "sonner";
 import { fmtCurrency, todayISO, expenseCategoryToTaxCategory, billTypeToDefaultCategory, fmtModified } from "@/lib/calculations";
 import { BillLineItemsEditor } from "@/components/BillLineItemsEditor";
@@ -50,7 +51,7 @@ export function BillDetailDialog({
   propertyLabel?: string;
   trigger: React.ReactNode;
 }) {
-  const { state, updateBill, deleteBill, addBill, addInvoice, findOrCreateProvider } = useStore();
+  const { state, updateBill, updateExpense, deleteBill, addBill, addInvoice, findOrCreateProvider } = useStore();
   const billActions = useBillActions();
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState(bill.id);
@@ -133,6 +134,34 @@ export function BillDetailDialog({
       return toast.error("A line on this bill has already been recharged to the tenant — edit the lines by hand instead");
     }
     void reading.reread(selected.sourceFileName, selected.sourceFileData);
+  };
+
+  /** Swaps (or, with `file` null, removes) the attached document — for a wrong file uploaded by
+   * mistake, which previously had no way back short of deleting the bill. The document is the
+   * whole notice, so it changes on every instalment in the group, plus any Expense that Mark Paid
+   * already copied it onto (only where it still holds that same old file). Saved immediately. */
+  const setDocument = (file: { name: string; data: string } | null) => {
+    const oldData = selected.sourceFileData;
+    // null, not undefined: db.ts strips undefined from updates, so only null clears the column.
+    const patch = { sourceFileName: file?.name ?? null, sourceFileData: file?.data ?? null } as unknown as Partial<PropertyBill>;
+    for (const b of siblings) {
+      if (b.sourceFileData !== oldData) continue;
+      updateBill(b.id, patch);
+      const expense = b.linkedExpenseId ? state.expenses.find((e) => e.id === b.linkedExpenseId) : undefined;
+      if (expense && expense.invoiceFileData === oldData) {
+        updateExpense(expense.id, { invoiceFileName: file?.name ?? null, invoiceFileData: file?.data ?? null });
+      }
+    }
+    toast.success(file ? `Document replaced with ${file.name}` : "Document removed");
+  };
+  const replaceDocument = async (f: File | undefined) => {
+    if (!f) return;
+    setDocument({ name: f.name, data: await readFileAsDataUrl(f) });
+  };
+  const removeDocument = () => {
+    if (confirm(`Remove "${selected.sourceFileName ?? "this document"}" from this bill? The bill itself is kept.`)) {
+      setDocument(null);
+    }
   };
 
   const layout = documentLayout(docExpanded, { dialog: "max-h-[90vh] max-w-4xl overflow-y-auto", cols: "md:grid-cols-2" });
@@ -279,7 +308,21 @@ export function BillDetailDialog({
               fileData={selected.sourceFileData}
               expanded={docExpanded}
               onToggleExpand={() => setDocExpanded((v) => !v)}
+              onRemove={selected.sourceFileData ? removeDocument : undefined}
             />
+            <label className="mt-2 inline-flex cursor-pointer items-center gap-1 text-xs text-primary underline">
+              <Upload className="h-3 w-3" />
+              {selected.sourceFileData ? "Replace document" : "Attach document"}
+              <input
+                type="file"
+                accept="application/pdf,image/*"
+                className="hidden"
+                onChange={(e) => {
+                  void replaceDocument(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </label>
           </div>
 
           <div className={"space-y-4 " + layout.right}>

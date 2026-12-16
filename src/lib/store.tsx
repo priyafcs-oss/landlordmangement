@@ -37,6 +37,7 @@ import type {
   ComplianceCertificate,
   PropertyNote,
   ProviderDocument,
+  PersonalDocument,
   ExpenseCategory,
 } from "./types";
 import {
@@ -160,6 +161,7 @@ const empty: AppState = {
   complianceCertificates: [],
   propertyNotes: [],
   providerDocuments: [],
+  personalDocuments: [],
   aiConfig: defaultAi,
   landlordProfile: defaultProfile,
   bills: [],
@@ -340,6 +342,10 @@ interface StoreCtx {
   updateProviderDocument: (id: string, d: Partial<ProviderDocument>) => void;
   deleteProviderDocument: (id: string) => void;
 
+  addPersonalDocument: (d: Omit<PersonalDocument, "id">) => void;
+  updatePersonalDocument: (id: string, d: Partial<PersonalDocument>) => void;
+  deletePersonalDocument: (id: string) => void;
+
   addMaintenanceRequest: (m: Omit<MaintenanceRequest, "id" | "createdAt" | "status">) => Promise<void>;
   updateMaintenanceRequest: (id: string, m: Partial<MaintenanceRequest>) => void;
   deleteMaintenanceRequest: (id: string) => void;
@@ -425,7 +431,12 @@ function snapshotLoanBalance(loanId: string, balance: number): LoanBalanceSnapsh
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<AppState>(() => loadCache() ?? empty);
+  // Merged over `empty` so a cache saved before a collection existed (e.g. personalDocuments)
+  // still paints with that collection as [] instead of undefined.
+  const [state, setState] = useState<AppState>(() => {
+    const cached = loadCache();
+    return cached ? { ...empty, ...cached } : empty;
+  });
   const [loading, setLoading] = useState(() => loadCache() === null);
 
   const refresh = async () => {
@@ -463,6 +474,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         aiProposals,
         emailInboxLog,
         settings,
+        personalDocuments,
       ] = await Promise.all([
         selectAll<Property>(TABLES.properties),
         selectAll<Tenant>(TABLES.tenants),
@@ -496,6 +508,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         selectAll<AiIntakeProposal>(TABLES.aiProposals),
         selectAll<EmailInboxLogEntry>(TABLES.emailInboxLog),
         loadSettings(),
+        selectAll<PersonalDocument>(TABLES.personalDocuments),
       ]);
       // Units predating PropertyUnit.id (added for dwelling-scoped tenancies/expenses) load with
       // no id — backfilled here AND written straight back to the DB so every consumer always sees
@@ -548,6 +561,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         complianceCertificates,
         propertyNotes,
         providerDocuments,
+        personalDocuments,
         bills,
         aiProposals,
         emailInboxLog,
@@ -1242,6 +1256,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         entities: s.entities.filter((e) => e.id !== id),
         properties: s.properties.map((p) => (p.entityId === id ? { ...p, entityId: undefined } : p)),
         bankAccounts: s.bankAccounts.filter((a) => a.entityId !== id),
+        // The DB sets these to null (ON DELETE SET NULL) — tax records outlive their entity.
+        personalDocuments: s.personalDocuments.map((d) => (d.entityId === id ? { ...d, entityId: null } : d)),
       }));
     },
     findOrCreateEntity: (name, type) => {
@@ -1470,6 +1486,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...s,
         providerDocuments: s.providerDocuments.map((d) => (d.id === id ? { ...d, ...patch } : d)),
       }));
+    },
+    addPersonalDocument: (d) => {
+      const row: PersonalDocument = { ...d, id: uid("pdoc") };
+      void upsertRow(TABLES.personalDocuments, row as unknown as Record<string, unknown>);
+      set((s) => ({ ...s, personalDocuments: [...s.personalDocuments, row] }));
+    },
+    updatePersonalDocument: (id, patch) => {
+      void updateRow(TABLES.personalDocuments, id, patch as Record<string, unknown>);
+      set((s) => ({
+        ...s,
+        personalDocuments: s.personalDocuments.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+      }));
+    },
+    deletePersonalDocument: (id) => {
+      void deleteRow(TABLES.personalDocuments, id);
+      set((s) => ({ ...s, personalDocuments: s.personalDocuments.filter((d) => d.id !== id) }));
     },
     deleteProviderDocument: (id) => {
       void deleteRow(TABLES.providerDocuments, id);

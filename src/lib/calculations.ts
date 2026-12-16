@@ -582,6 +582,53 @@ export function healPaidUpDates(
   return changed;
 }
 
+export interface VacateSettlement {
+  vacatingDate: string;
+  /** Rent accrued from lease start through the vacating date inclusive (pro-rata by day). */
+  rentToVacate: number;
+  /** Every credit less every non-rent charge (invoices, debit entries) — same basis as paidUpToDetails. */
+  netPaid: number;
+  /** Positive = tenant still owes this by the vacating date; negative = landlord owes a refund. */
+  balance: number;
+  /** Days between the current paid-up-to date and the vacating date (negative = paid past it). */
+  daysUnpaid: number;
+  paidUpTo: string;
+}
+
+/**
+ * What the tenant will owe (or be owed) on the day they move out: rent charged daily up to and
+ * including `vacatingDate`, against everything they've paid so far, net of invoices. Uses the same
+ * day-by-day rate walk as paidUpToDetails so the two can never disagree about a rent change.
+ */
+export function vacateSettlement(
+  tenant: Tenant,
+  entries: LedgerEntry[],
+  invoices: TenantInvoice[] = [],
+  rentChanges: RentChange[] = [],
+  vacatingDate: string | null | undefined = tenant.vacatingDate,
+): VacateSettlement | null {
+  const start = tenant.leaseStart ?? tenant.paidUpToDate;
+  if (!vacatingDate || !start || vacatingDate < start) return null;
+
+  let rentToVacate = 0;
+  for (let d = start; d <= vacatingDate; d = addDays(d, 1)) {
+    rentToVacate += dailyRentRate(rentAmountOnDate(tenant, rentChanges, d), tenant.rentFrequency);
+  }
+  const netPaid =
+    entries.filter((e) => e.tenantId === tenant.id).reduce((s, e) => s + e.credit - entryDebit(e), 0) -
+    invoices.filter((i) => i.tenantId === tenant.id).reduce((s, i) => s + i.amountDue, 0);
+  const paidUpTo = paidUpToDetails(tenant, entries, rentChanges, invoices).date;
+
+  return {
+    vacatingDate,
+    rentToVacate: round2(rentToVacate),
+    netPaid: round2(netPaid),
+    balance: round2(rentToVacate - netPaid),
+    daysUnpaid: daysBetween(paidUpTo, vacatingDate),
+    paidUpTo,
+  };
+}
+
 export function paidUpToDateFromPayments(
   tenant: Tenant,
   entries: LedgerEntry[],

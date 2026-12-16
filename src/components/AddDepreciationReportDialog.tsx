@@ -608,7 +608,7 @@ export function AddDepreciationReportDialog({
                           {isExpanded ? "Hide" : "Edit"} full schedule ({preview.claims.length} years)
                         </button>
                         {isExpanded && (
-                          <div className="mt-2 max-h-56 overflow-y-auto rounded border">
+                          <div className="mt-2 max-h-56 overflow-auto rounded border">
                             <table className="w-full text-xs" data-testid="item-schedule-table">
                               <thead className="sticky top-0 bg-muted/40 text-muted-foreground">
                                 <tr>
@@ -664,7 +664,7 @@ export function AddDepreciationReportDialog({
             {annualRows.length > 0 && (
               <div className="space-y-2 rounded-md border p-3">
                 <div className="text-xs font-medium">Annual deductions (from the report)</div>
-                <div className="max-h-64 overflow-y-auto">
+                <div className="max-h-64 overflow-auto">
                   <table className="w-full table-fixed text-xs">
                     <colgroup>
                       <col style={{ width: "22%" }} />

@@ -187,6 +187,19 @@ export function buildDocumentEntries(state: AppState): DocumentEntry[] {
           fileData: t.bondTransferFileData,
         });
       }
+      for (const d of t.tenantDocuments ?? []) {
+        out.push({
+          id: `${t.id}-doc-${d.id}`,
+          kind: "Tenant Document",
+          date: d.uploadedAt,
+          dateAdded: d.uploadedAt,
+          propertyId: t.propertyId,
+          tenantId: t.id,
+          label: `${t.name} — ${d.category}`,
+          fileName: d.name,
+          fileData: d.data,
+        });
+      }
       return out;
     }),
     // Past leases archived at renewal time keep their own signed document.

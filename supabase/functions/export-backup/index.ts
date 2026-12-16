@@ -41,6 +41,7 @@ const TABLES = [
   "compliance_certificates",
   "property_notes",
   "provider_documents",
+  "personal_documents",
   "app_settings",
 ];
 

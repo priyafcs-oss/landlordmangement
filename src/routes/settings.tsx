@@ -346,7 +346,7 @@ function StorageUsageSettings() {
                 <ChevronDown className="h-3.5 w-3.5" />
               </Button>
             </CollapsibleTrigger>
-            <CollapsibleContent className="mt-2 max-h-56 overflow-y-auto rounded border">
+            <CollapsibleContent className="mt-2 max-h-56 overflow-auto rounded border">
               <table className="w-full text-xs">
                 <thead className="bg-muted">
                   <tr>
@@ -890,7 +890,7 @@ function LeaseTemplateSettings() {
                     )}
                   </Button>
                 </CollapsibleTrigger>
-                <CollapsibleContent className="mt-2 max-h-56 overflow-y-auto rounded border">
+                <CollapsibleContent className="mt-2 max-h-56 overflow-auto rounded border">
                   <table className="w-full text-xs">
                     <thead className="bg-muted">
                       <tr>
@@ -959,6 +959,11 @@ function LeaseTemplateSettings() {
                             </Button>
                           )}
                         </div>
+                        {f.key === "additionalLeaseTerms" && (
+                          <div className="mt-1 text-[11px] text-muted-foreground">
+                            If no text field is mapped, entered terms are added as a separate page.
+                          </div>
+                        )}
                         {isChoice ? (
                           <ChoiceGroupEditor
                             checkboxFieldNames={checkboxFieldNames}

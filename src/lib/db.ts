@@ -35,6 +35,7 @@ export const TABLES = {
   complianceCertificates: "compliance_certificates",
   propertyNotes: "property_notes",
   providerDocuments: "provider_documents",
+  personalDocuments: "personal_documents",
 } as const;
 
 export const SETTINGS_TABLE = "app_settings";
