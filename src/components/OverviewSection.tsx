@@ -82,6 +82,8 @@ export interface OverviewSectionProps {
   headerRight?: ReactNode;
   /** Property Overview page only: show the FY bills tracker (and its "bills missing" alert). */
   showFyBills?: boolean;
+  /** Rendered full-width straight under the heading (the Dashboard's monthly payments table). */
+  topSlot?: ReactNode;
 }
 
 const CASHFLOW_CHART_CONFIG: ChartConfig = {
@@ -113,6 +115,7 @@ export function OverviewSection({
   extraAssetsValue = 0,
   headerRight,
   showFyBills = false,
+  topSlot,
 }: OverviewSectionProps) {
   const [cashflowMonths, setCashflowMonths] = useState<6 | 12>(6);
   const [valueDebtRange, setValueDebtRange] = useState<"12M" | "5Y" | "10Y">("12M");
@@ -208,6 +211,8 @@ export function OverviewSection({
         <h1 className="text-2xl font-semibold tracking-tight">{scopeLabel} — Overview</h1>
         {headerRight}
       </div>
+
+      {topSlot}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-1">

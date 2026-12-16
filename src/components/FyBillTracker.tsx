@@ -43,9 +43,9 @@ import type {
 } from "@/lib/types";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const shortDate = (iso?: string) =>
+export const shortDate = (iso?: string) =>
   iso ? `${parseInt(iso.slice(8, 10), 10)} ${MONTHS[parseInt(iso.slice(5, 7), 10) - 1]}` : "";
-const money = (n?: number) => fmtCurrency(Math.round(n ?? 0)).replace(/\.00$/, "");
+export const money = (n?: number) => fmtCurrency(Math.round(n ?? 0)).replace(/\.00$/, "");
 
 const STATUS_LABEL: Record<BillScheduleStatus, string> = {
   expected: "Expected",
@@ -53,7 +53,7 @@ const STATUS_LABEL: Record<BillScheduleStatus, string> = {
   not_taken: "Not taken",
 };
 
-const STATE_CLASS: Record<TrackerSlot["state"], string> = {
+export const STATE_CLASS: Record<TrackerSlot["state"], string> = {
   paid: "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300",
   part: "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300",
   due: "border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300",

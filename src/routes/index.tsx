@@ -40,6 +40,7 @@ import { NeedsReviewBanner } from "@/components/NeedsReviewBanner";
 
 import { WaterRebillBanner } from "@/components/WaterRebillBanner";
 import { OverviewSection } from "@/components/OverviewSection";
+import { MonthlyPaymentsTable } from "@/components/MonthlyPaymentsTable";
 import { StoredImage, StoredVideo } from "@/components/StoredImage";
 import { computeUpcomingRepayments } from "@/lib/overview";
 import { MarkBillPaidDialog } from "@/components/MarkBillPaidDialog";
@@ -147,6 +148,18 @@ function DashboardPage() {
         assets={state.assets}
         entities={state.entities}
         extraAssetsValue={extraAssetsValue}
+        topSlot={
+          <MonthlyPaymentsTable
+            properties={scopedProperties}
+            bills={scopedBills}
+            expenses={scopedExpenses}
+            ledger={scopedLedger}
+            tenants={scopedTenants}
+            loans={scopedLoans}
+            loanStatements={state.loanStatements ?? []}
+            insurancePolicies={scopedInsurancePolicies}
+          />
+        }
         headerRight={
           state.entities.length > 0 ? (
             <Select value={entityScope} onValueChange={setEntityScope}>
