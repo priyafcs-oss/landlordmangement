@@ -398,6 +398,12 @@ export interface Tenant {
   additionalLeaseTerms?: string | null;
   /** Application/onboarding paperwork filed against this tenant — ID, income proof, references. */
   tenantDocuments?: TenantDocument[] | null;
+  /** ISO date this tenant was archived — hidden from the Rental Hub, still shown (and restorable)
+   * under the property's Tenancy tab. null/undefined = active. */
+  archivedAt?: string | null;
+  /** Full rental ledger PDF snapshotted when the tenant was archived (replaced on re-archive). */
+  finalStatementFileName?: string | null;
+  finalStatementFileData?: string | null;
   /** Co-tenants beyond the primary `name` — the standard NSW form has slots for tenant 2 and 3. */
   additionalTenants?: ContactPerson[];
   bondPaidTo?: "Landlord" | "Agent" | "NSW Fair Trading";

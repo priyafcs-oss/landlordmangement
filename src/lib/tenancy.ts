@@ -28,7 +28,7 @@ export function currentTenants(
   const byUnit = new Map<string, Tenant>();
   for (const t of scoped) {
     if (t.leaseExpiry && t.leaseExpiry < today) continue;
-    if (hasMovedOut(t, today)) continue;
+    if (hasMovedOut(t, today) || t.archivedAt) continue;
     const key = t.unitId ?? "__shared__";
     const existing = byUnit.get(key);
     if (!existing || (t.leaseStart ?? "") > (existing.leaseStart ?? "")) byUnit.set(key, t);

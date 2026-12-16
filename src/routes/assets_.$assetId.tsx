@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MobileSectionTabs } from "@/components/MobileSectionTabs";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useStore } from "@/lib/store";
@@ -72,6 +72,10 @@ import { propertyLabel } from "@/lib/format";
 export const Route = createFileRoute("/assets_/$assetId")({
   head: () => ({
     meta: [{ title: "Property — Landlord OS" }],
+  }),
+  // ?section= deep-links straight to a tab (e.g. the Rental Hub's "archived tenants" link → Tenancy).
+  validateSearch: (search: Record<string, unknown>): { section?: Section } => ({
+    section: NAV.some((n) => n.section === search.section) ? (search.section as Section) : undefined,
   }),
   component: PropertyAssetPage,
 });
@@ -246,7 +250,11 @@ function PropertyAssetPage() {
   const { assetId } = Route.useParams();
   const { state, loading } = useStore();
   const navigate = useNavigate();
-  const [section, setSection] = useState<Section>("overview");
+  const { section: linkedSection } = Route.useSearch();
+  const [section, setSection] = useState<Section>(linkedSection ?? "overview");
+  useEffect(() => {
+    if (linkedSection) setSection(linkedSection);
+  }, [linkedSection]);
   // Mirrors AppSidebar's hover-to-open/auto-hide behaviour: collapsed to icons until the pointer
   // enters, then expands, and collapses again on mouse-leave. No effect on touch/mobile, which
   // stays permanently expanded (there's no hover there).

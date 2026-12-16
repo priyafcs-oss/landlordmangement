@@ -41,6 +41,7 @@ import type { Property, Tenant, RentFrequency, LeaseDuration, RepaymentFrequency
 Weekday, TenantDocument,
 } from "@/lib/types";
 import { TenantDocumentsEditor } from "@/components/TenantDocumentsEditor";
+import { ArchivedTenantsSection } from "@/components/ArchivedTenantsSection";
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, PROVIDER_ROLE_LABELS } from "@/lib/types";
 import { toast } from "sonner";
 import { BillsBoard } from "@/components/BillsBoard";
@@ -7217,6 +7218,11 @@ export function PropertyTenancyTab({ propertyId }: { propertyId: string }) {
       <div className="border-t pt-4">
         <OwnerLedgerSection propertyId={propertyId} tenantOptions={tenantsAtPropertyOptions} statements={statements} />
       </div>
+
+      <ArchivedTenantsSection
+        propertyId={propertyId}
+        propertyAddress={state.properties.find((p) => p.id === propertyId)?.address ?? ""}
+      />
 
       <div className="border-t pt-4">
         <DocumentsPanel title="Lease & tenant documents" entries={tenancyDocuments} tenantOptions={tenantsAtPropertyOptions} />

@@ -54,7 +54,7 @@ import {
   saveSettings,
   subscribeToTable,
 } from "./db";
-import { addDays, addMonths, billOwed, healPaidUpDates, paidUpToDateFromPayments, todayISO } from "./calculations";
+import { addDays, addMonths, billOwed, buildTenantLedger, healPaidUpDates, paidUpToDateFromPayments, paidUpToDetails, todayISO } from "./calculations";
 import { matchProviderByName } from "./providerMatch";
 import { toast } from "sonner";
 import { uid } from "@/lib/constants";
@@ -216,6 +216,11 @@ interface StoreCtx {
 
   addTenant: (t: Omit<Tenant, "id" | "paidUpToDate"> & { paidUpToDate?: string }) => string;
   updateTenant: (id: string, t: Partial<Tenant>) => void;
+  /** Hides a tenant from the Rental Hub (nothing is deleted) and files a snapshot of their full
+   * rental ledger as a PDF document. Reversible with restoreTenant. */
+  archiveTenant: (id: string) => Promise<void>;
+  /** Brings an archived tenant back into the Rental Hub; their filed ledger PDF stays. */
+  restoreTenant: (id: string) => void;
   deleteTenant: (id: string) => void;
 
   renewLease: (
@@ -844,6 +849,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void upsertRow(TABLES.tenants, row as unknown as Record<string, unknown>);
       set((s) => ({ ...s, tenants: [...s.tenants, row] }));
       return row.id;
+    },
+    archiveTenant: async (id) => {
+      const tenant = state.tenants.find((t) => t.id === id);
+      if (!tenant) return;
+      const property = state.properties.find((p) => p.id === tenant.propertyId);
+      const { rows, total } = buildTenantLedger(tenant, state.ledger, state.invoices, state.rentChanges);
+      const paidUpTo = paidUpToDetails(tenant, state.ledger, state.rentChanges, state.invoices).date;
+      // Loaded on demand — jsPDF is only needed at the moment of archiving.
+      const { buildLedgerPdf, ledgerFileName } = await import("./ledgerPdf");
+      const pdf = buildLedgerPdf({
+        tenant,
+        propertyAddress: tenant.unitAddress || property?.address || "",
+        rows,
+        total,
+        paidUpTo,
+      });
+      const patch: Partial<Tenant> = {
+        archivedAt: todayISO(),
+        finalStatementFileName: ledgerFileName(tenant, `final-${todayISO()}`),
+        finalStatementFileData: pdf.output("datauristring"),
+      };
+      void updateRow(TABLES.tenants, id, patch as Record<string, unknown>);
+      set((s) => ({ ...s, tenants: s.tenants.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
+    },
+    restoreTenant: (id) => {
+      // null, not undefined: db.ts strips undefined, so only null actually clears the column.
+      const patch: Partial<Tenant> = { archivedAt: null };
+      void updateRow(TABLES.tenants, id, patch as Record<string, unknown>);
+      set((s) => ({ ...s, tenants: s.tenants.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
     },
     updateTenant: (id, patch) =>
       set((s) => {

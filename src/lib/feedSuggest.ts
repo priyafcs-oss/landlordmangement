@@ -12,6 +12,7 @@ import type {
 /** Was this tenant living there on `date`? (A lapsed leaseExpiry usually just means periodic, so
  * only an actual vacating date or a lease that hadn't started yet rules them out.) */
 function tenantActiveOn(t: Tenant, date: string): boolean {
+  if (t.archivedAt) return false;
   if (t.leaseStart && t.leaseStart > date) return false;
   if (t.vacatingDate && t.vacatingDate < date) return false;
   return true;

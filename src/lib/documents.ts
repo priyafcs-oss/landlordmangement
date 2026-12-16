@@ -187,6 +187,20 @@ export function buildDocumentEntries(state: AppState): DocumentEntry[] {
           fileData: t.bondTransferFileData,
         });
       }
+      if (t.finalStatementFileData) {
+        out.push({
+          id: `${t.id}-final-ledger`,
+          kind: "Tenant Document",
+          date: t.archivedAt ?? t.vacatingDate ?? t.leaseStart ?? "",
+          dateAdded: t.archivedAt ?? undefined,
+          period: t.leaseStart ? `${t.leaseStart} → ${t.vacatingDate || t.leaseExpiry || "—"}` : undefined,
+          propertyId: t.propertyId,
+          tenantId: t.id,
+          label: `${t.name} — final rental ledger${t.archivedAt ? ` (archived ${t.archivedAt})` : ""}`,
+          fileName: t.finalStatementFileName ?? undefined,
+          fileData: t.finalStatementFileData,
+        });
+      }
       for (const d of t.tenantDocuments ?? []) {
         out.push({
           id: `${t.id}-doc-${d.id}`,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -25,7 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Trash2, Plus, Send, Upload, Copy, SlidersHorizontal, CalendarClock, FileSignature, Mail, Download, FileDown, TrendingUp, ChevronDown, ChevronUp, History, RefreshCw, IdCard, ShieldCheck, FileText, TriangleAlert, Pencil, LogOut } from "lucide-react";
+import { Trash2, Plus, Send, Upload, Copy, SlidersHorizontal, CalendarClock, FileSignature, Mail, Download, FileDown, TrendingUp, ChevronDown, ChevronUp, History, RefreshCw, IdCard, ShieldCheck, FileText, TriangleAlert, Pencil, LogOut, Archive } from "lucide-react";
 import { hasMovedOut } from "@/lib/tenancy";
 import { buildTenantLedger, fmtCurrency, todayISO, addDays, dailyRentRate, paidUpToDetails, ausFinancialYear, fyRange, buildFyOptions, formatDateWithWeekday, tenantCycleLabel, vacateSettlement, type LedgerRow } from "@/lib/calculations";
 import { bucketBy } from "@/lib/group";
@@ -36,7 +36,7 @@ import { DocumentLink } from "@/components/DocumentLink";
 import { DuplicateWarningDialog } from "@/components/DuplicateWarningDialog";
 import { findDuplicateLedgerEntry, ledgerDuplicateAsMatch, type DuplicateMatch } from "@/lib/billMatch";
 import { matchTenantByText, nonPropertyReason, parseBankFeedLine } from "@/lib/feedSuggest";
-import jsPDF from "jspdf";
+import { buildLedgerPdf, ledgerFileName as ledgerPdfFileName, LEDGER_SOURCE_LABELS } from "@/lib/ledgerPdf";
 import { downloadCsv } from "@/lib/csv";
 import { UploadDocumentDialog } from "@/components/UploadDocumentDialog";
 import {
@@ -51,7 +51,7 @@ import {
 import { TEMPLATES, renderTemplate, type TemplateKey } from "@/lib/templates";
 import { useAiExtraction } from "@/lib/useAiExtraction";
 import { emailTenant, rentReceivedEmail, ledgerEmail } from "@/lib/tenantEmails";
-import { formatMonthLabel } from "@/lib/format";
+import { formatMonthLabel, propertyLabel } from "@/lib/format";
 import { PropertyOptions } from "@/components/PropertyOptions";
 import { buildReminderViews } from "@/lib/dashboardReminders";
 
@@ -75,10 +75,14 @@ function RentalHubPage() {
   }, [state.properties, propertyId]);
 
   const property = state.properties.find((p) => p.id === propertyId);
+  // Archived tenants live under Assets → property → Tenancy, not here (restorable from there).
   const tenants = useMemo(
-    () => state.tenants.filter((t) => t.propertyId === propertyId),
+    () => state.tenants.filter((t) => t.propertyId === propertyId && !t.archivedAt),
     [state.tenants, propertyId],
   );
+  const archivedCount = state.tenants.filter((t) => t.propertyId === propertyId && t.archivedAt).length;
+  const propertyAssetId =
+    property?.assetId ?? state.assets.find((a) => a.linkedPropertyId === property?.id)?.id;
 
   // When a property has more than one tenant, showing every tenant's full ledger stacked at
   // once makes the page unusably long — switch to one-tenant-at-a-time via tabs instead.
@@ -153,6 +157,25 @@ function RentalHubPage() {
             ))}
           </TabsList>
         </Tabs>
+      )}
+
+      {archivedCount > 0 && (
+        <div className="text-xs text-muted-foreground">
+          {archivedCount} archived tenant{archivedCount === 1 ? "" : "s"} —{" "}
+          {propertyAssetId ? (
+            <Link
+              to="/assets/$assetId"
+              params={{ assetId: propertyAssetId }}
+              search={{ section: "tenancy" }}
+              className="text-primary underline"
+            >
+              view under Assets → {property ? propertyLabel(property) : "property"} → Tenancy
+            </Link>
+          ) : (
+            "view under Assets → property → Tenancy"
+          )}
+          .
+        </div>
       )}
 
       {visibleTenants.map((t) => (
@@ -268,6 +291,7 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
                 <span className="font-normal text-muted-foreground"> · bond held {fmtCurrency(tenant.bondAmount)}</span>
               ) : null}
             </span>
+            <ArchiveTenantButton tenant={tenant} compact />
             <TenantDialog propertyId={tenant.propertyId} tenant={tenant}>
               <Button size="sm" variant="outline" className="h-6 px-2 text-xs">
                 Still living there? Change date
@@ -347,6 +371,7 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
                       <Pencil className="h-3.5 w-3.5" /> Edit tenant
                     </Button>
                   </TenantDialog>
+                  <ArchiveTenantButton tenant={tenant} />
                   <DeleteTenantDialog
                     tenant={tenant}
                     trigger={
@@ -468,6 +493,57 @@ function TenantSummaryCard({ tenant, property }: { tenant: Tenant; property?: Pr
   );
 }
 
+/** Archives a tenant out of the Rental Hub (see store.archiveTenant) after a confirm that states
+ * what happens and warns when the account isn't settled. */
+function ArchiveTenantButton({ tenant, compact = false }: { tenant: Tenant; compact?: boolean }) {
+  const { state, archiveTenant } = useStore();
+  const [busy, setBusy] = useState(false);
+  const onArchive = async () => {
+    const { total } = buildTenantLedger(tenant, state.ledger, state.invoices, state.rentChanges);
+    const balanceNote =
+      total > 0.005
+        ? `
+
+Heads up: ${tenant.name} still owes ${fmtCurrency(total)}.`
+        : total < -0.005
+          ? `
+
+Heads up: ${tenant.name} is ${fmtCurrency(-total)} in credit (refund due).`
+          : "";
+    const notMovedOut = !hasMovedOut(tenant)
+      ? `
+
+${tenant.name} hasn't moved out${tenant.vacatingDate ? " yet" : " (no vacating date set)"}.`
+      : "";
+    const ok = confirm(
+      `Archive ${tenant.name}?
+
+They'll be hidden from the Rental Hub. Nothing is deleted: their full rental ledger is filed as a PDF, and you can view them or restore them any time under Assets → property → Tenancy.${balanceNote}${notMovedOut}`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await archiveTenant(tenant.id);
+      toast.success(`${tenant.name} archived — find them under Assets → property → Tenancy`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Couldn't archive this tenant");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className={compact ? "h-6 gap-1 px-2 text-xs" : "gap-1"}
+      disabled={busy}
+      onClick={() => void onArchive()}
+    >
+      <Archive className={compact ? "h-3 w-3" : "h-3.5 w-3.5"} /> {busy ? "Archiving…" : "Archive tenant"}
+    </Button>
+  );
+}
+
 function RentIncreaseLetterButton({ tenant, propertyAddress }: { tenant: Tenant; propertyAddress?: string }) {
   const [open, setOpen] = useState(false);
   const [newRent, setNewRent] = useState((tenant.rentAmount * 1.05).toFixed(0));
@@ -524,11 +600,7 @@ The Landlord`;
   );
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  manual: "Manual entry",
-  bank_feed: "Bank feed",
-  agent_statement: "Agent statement",
-};
+const SOURCE_LABELS = LEDGER_SOURCE_LABELS;
 
 function LedgerRowsTable({
   rows,
@@ -1126,22 +1198,6 @@ function TemplateModal({
   );
 }
 
-/**
- * jsPDF's built-in "helvetica" font only supports WinAnsi encoding. Intl.NumberFormat (used by
- * fmtCurrency) renders negative amounts with a Unicode minus sign (U+2212) rather than an ASCII
- * hyphen, which that font has no glyph for — it renders as garbled/garbage characters. Normalize
- * before every doc.text() call rather than changing fmtCurrency itself, which is correct
- * everywhere else it's used (real HTML, where the browser renders Unicode fine).
- */
-function pdfSafe(s: string): string {
-  return s.replace(/−/g, "-").replace(/\u00a0/g, " ");
-}
-
-function sourceTag(r: LedgerRow): string {
-  if (!r.source || r.source === "manual") return "";
-  return ` [${SOURCE_LABELS[r.source] ?? r.source}]`;
-}
-
 function LedgerExportButtons({
   tenant,
   propertyAddress,
@@ -1171,84 +1227,9 @@ function LedgerExportButtons({
     toast.success("Ledger CSV downloaded");
   };
 
-  const ledgerFileName = `ledger-${tenant.name.replace(/\s+/g, "-").toLowerCase()}-${todayISO()}.pdf`;
+  const ledgerFileName = ledgerPdfFileName(tenant);
 
-  const buildPdf = () => {
-    const doc = new jsPDF();
-    const marginX = 14;
-    const rightEdge = 196;
-    const pageHeight = doc.internal.pageSize.getHeight();
-    let y = 18;
-
-    doc.setFontSize(14);
-    doc.setFont("helvetica", "bold");
-    doc.text(pdfSafe(`Tenant Statement - ${tenant.name}`), marginX, y);
-    y += 7;
-
-    doc.setFontSize(9);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(85);
-    doc.text(
-      pdfSafe(
-        `${propertyAddress} - Rent ${fmtCurrency(tenant.rentAmount)} / ${tenant.rentFrequency} - Paid up to ${paidUpTo} - Generated ${todayISO()}`,
-      ),
-      marginX,
-      y,
-    );
-    y += 8;
-
-    const col = { date: marginX, desc: marginX + 24, debit: marginX + 112, credit: marginX + 142, balance: marginX + 172 };
-
-    const drawHeader = () => {
-      doc.setFontSize(9);
-      doc.setTextColor(17);
-      doc.setFont("helvetica", "bold");
-      doc.text("Date", col.date, y);
-      doc.text("Description", col.desc, y);
-      doc.text("Debit", col.debit, y);
-      doc.text("Credit", col.credit, y);
-      doc.text("Balance", col.balance, y);
-      y += 2;
-      doc.setDrawColor(229);
-      doc.line(marginX, y, rightEdge, y);
-      y += 5;
-      doc.setFont("helvetica", "normal");
-    };
-
-    drawHeader();
-    let sumDebit = 0;
-    let sumCredit = 0;
-    rows.forEach((r) => {
-      sumDebit += r.debit;
-      sumCredit += r.credit;
-      if (y > pageHeight - 20) {
-        doc.addPage();
-        y = 18;
-        drawHeader();
-      }
-      doc.text(r.date, col.date, y);
-      doc.text(pdfSafe((r.description + sourceTag(r)).slice(0, 48)), col.desc, y);
-      doc.text(r.debit ? pdfSafe(fmtCurrency(r.debit)) : "", col.debit, y);
-      doc.text(r.credit ? pdfSafe(fmtCurrency(r.credit)) : "", col.credit, y);
-      doc.text(pdfSafe(fmtCurrency(r.balance)), col.balance, y);
-      y += 6;
-    });
-
-    y += 2;
-    doc.setDrawColor(229);
-    doc.line(marginX, y, rightEdge, y);
-    y += 6;
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(17);
-    doc.text("Totals", col.desc, y);
-    doc.text(pdfSafe(fmtCurrency(sumDebit)), col.debit, y);
-    doc.text(pdfSafe(fmtCurrency(sumCredit)), col.credit, y);
-    y += 7;
-    doc.text("Closing balance", col.desc, y);
-    doc.text(pdfSafe(fmtCurrency(total)), col.balance, y);
-
-    return doc;
-  };
+  const buildPdf = () => buildLedgerPdf({ tenant, propertyAddress, rows, total, paidUpTo });
 
   const downloadPdf = () => {
     buildPdf().save(ledgerFileName);
