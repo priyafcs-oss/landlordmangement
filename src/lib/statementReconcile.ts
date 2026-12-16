@@ -139,13 +139,23 @@ const addDaysISO = (iso: string, n: number) =>
  * Statements usually join end-to-start or overlap by a day, so a gap only counts once it's longer
  * than `toleranceDays`; a trailing gap only once the last statement is more than `staleDays` old
  * (an agent's next monthly statement simply may not be due yet). Dismissed statements don't count. */
+/** Agent statements cover a month or so. One claiming far longer was misread (Junee #26 read as
+ * 25 Dec 2022 → 29 Dec 2025) and would hide every gap it spans. */
+export const MAX_STATEMENT_SPAN_DAYS = 62;
+
+export function isImplausibleStatementPeriod(start?: string, end?: string): boolean {
+  return !!start && !!end && (end < start || daysApart(start, end) > MAX_STATEMENT_SPAN_DAYS);
+}
+
 export function findStatementGaps(
   periods: { start?: string; end?: string }[],
   today: string,
   { toleranceDays = 3, staleDays = 45 }: { toleranceDays?: number; staleDays?: number } = {},
 ): StatementGap[] {
   const spans = periods
-    .filter((p): p is { start: string; end: string } => !!p.start && !!p.end && p.end >= p.start)
+    .filter((p): p is { start: string; end: string } => !!p.start && !!p.end)
+    // A misread, implausibly long period counts as the month before its end date instead.
+    .map((p) => (isImplausibleStatementPeriod(p.start, p.end) ? { start: addDaysISO(p.end, -31), end: p.end } : p))
     .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   if (spans.length === 0) return [];
   const gaps: StatementGap[] = [];

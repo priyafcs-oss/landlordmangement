@@ -103,3 +103,21 @@ describe("findStatementGaps", () => {
     expect(findStatementGaps([{ start: undefined, end: undefined }], "2026-12-17")).toEqual([]);
   });
 });
+
+describe("findStatementGaps with a misread statement period (Junee #26)", () => {
+  it("doesn't let a 3-year 'statement' hide the gaps it spans", () => {
+    const gaps = findStatementGaps(
+      [
+        { start: "2024-10-01", end: "2024-11-01" }, // #10
+        { start: "2022-12-25", end: "2025-12-29" }, // #26, misread start
+        { start: "2025-05-03", end: "2025-05-31" }, // #17
+        { start: "2025-12-29", end: "2026-01-13" }, // #27
+      ],
+      "2026-01-20",
+    );
+    expect(gaps).toEqual([
+      { from: "2024-11-02", to: "2025-05-02" },
+      { from: "2025-06-01", to: "2025-11-27" },
+    ]);
+  });
+});

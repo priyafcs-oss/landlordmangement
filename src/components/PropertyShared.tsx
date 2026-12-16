@@ -18,6 +18,7 @@ import {
 import {
   describeMissing,
   findStatementGaps,
+  isImplausibleStatementPeriod,
   matchStatementLines,
   statementDiscrepancy,
   type PostedFromStatement,
@@ -7570,6 +7571,9 @@ function AgentStatementsSection({
       ),
     [statements],
   );
+  const oddPeriods = statements.filter(
+    (p) => p.status !== "dismissed" && isImplausibleStatementPeriod((p.payload as RentLedgerProposalPayload).periodStart, rentStatementPeriodEnd(p)),
+  );
   const fmtGapDate = (iso: string) =>
     new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const gapText = (g: StatementGap) => (g.trailing ? `since ${fmtGapDate(g.from)}` : `${fmtGapDate(g.from)} – ${fmtGapDate(g.to)}`);
@@ -7704,6 +7708,23 @@ function AgentStatementsSection({
           {discrepantCount === 1
             ? "1 statement's posted total doesn't match what it says — see the highlighted row below."
             : `${discrepantCount} statements' posted totals don't match what they say — see the highlighted rows below.`}
+        </div>
+      )}
+      {oddPeriods.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            Period looks misread on:{" "}
+            <span className="font-medium">
+              {oddPeriods
+                .map(
+                  (p) =>
+                    `${p.sourceFileName ?? "statement"} (${fmtGapDate((p.payload as RentLedgerProposalPayload).periodStart ?? "")} → ${fmtGapDate(rentStatementPeriodEnd(p) ?? "")})`,
+                )
+                .join(" · ")}
+            </span>
+            . Open it and use Re-read, or check the dates. Gaps are worked out as if it covered the month before its end date.
+          </span>
         </div>
       )}
       {gaps.length > 0 && (
