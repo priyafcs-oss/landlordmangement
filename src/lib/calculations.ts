@@ -861,6 +861,16 @@ export function buildDepreciationSchedule(items: DepreciationItem[]): Depreciati
 
 /** Last day of a fixed-term lease starting `start` — the day before the same date 6 or 12 months
  * on. "" for a periodic lease or a missing start. */
+/** Where a renewal's new term starts by default: the day after the current fixed term ends (so the
+ * terms neither overlap nor leave a gap), or today when there is no fixed end (periodic). */
+export function defaultRenewalStart(
+  tenant: Pick<Tenant, "leaseExpiry" | "leaseDuration">,
+  today: string = todayISO(),
+): string {
+  if (tenant.leaseExpiry && tenant.leaseDuration !== "Periodic") return addDays(tenant.leaseExpiry, 1);
+  return today;
+}
+
 export function leaseEndDate(start: string, duration: LeaseDuration | ""): string {
   if (!start || !duration || duration === "Periodic") return "";
   return addDays(addMonths(start, duration === "6 Months" ? 6 : 12), -1);

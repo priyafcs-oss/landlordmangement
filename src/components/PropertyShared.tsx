@@ -21,7 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Building2, Pencil, Plus, Trash2, RefreshCw, FileText, History, Receipt, ExternalLink, CheckCircle2, ChevronDown, ChevronUp, ChevronRight, X, Video as VideoIcon, Sparkles, TrendingUp, TriangleAlert, ArrowRight, Search, Calculator, Eye, Landmark, Info, Download, Lock } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
-import { fmtCurrency, todayISO, addDays, addMonths, leaseEndDate, ausFinancialYear, fyRange, buildDepreciationSchedule, itemAnnualClaims, buildFyOptions, expenseCategoryToTaxCategory, fmtModified, likelyRentTenantId, RENT_INCOME_CATEGORY, estimateLoanInterest, annualInterestOf, defaultMethodForDivision, methodAfterDivisionChange, daysBetween, weekdayName, vacateSettlement } from "@/lib/calculations";
+import { fmtCurrency, todayISO, addDays, addMonths, leaseEndDate, ausFinancialYear, fyRange, buildDepreciationSchedule, itemAnnualClaims, buildFyOptions, expenseCategoryToTaxCategory, fmtModified, likelyRentTenantId, RENT_INCOME_CATEGORY, estimateLoanInterest, annualInterestOf, defaultMethodForDivision, methodAfterDivisionChange, daysBetween, weekdayName, vacateSettlement, defaultRenewalStart } from "@/lib/calculations";
 import { SortableTh, toggleSort, type SortState } from "@/components/SortableTh";
 import { lookupAtoEffectiveLife, ATO_EFFECTIVE_LIFE_LABELS } from "@/lib/atoEffectiveLife";
 import { findMatchingUnpaidBill, findDuplicateLedgerEntry, findDuplicateRecord, findDuplicateDepreciationReport } from "@/lib/billMatch";
@@ -8710,13 +8710,45 @@ export function RenewLeaseDialog({ tenant, trigger }: { tenant: Tenant; trigger?
   const { renewLease } = useStore();
   const [open, setOpen] = useState(false);
   const today = todayISO();
-  const [start, setStart] = useState(today);
-  const [duration, setDuration] = useState<LeaseDuration | "">((tenant.leaseDuration as LeaseDuration) || "12 Months");
-  const [end, setEnd] = useState<string>(computeLeaseEnd(today, "12 Months"));
-  const [rent, setRent] = useState(tenant.rentAmount.toString());
-  const [frequency, setFrequency] = useState<RentFrequency>(tenant.rentFrequency);
+  // Defaults come from the CURRENT lease and are rebuilt on every open (useState initialisers run
+  // once, so a rent change or earlier renewal used to leave stale values here): the new term starts
+  // the day after the current one ends, same duration (a periodic lease renews into 12 months),
+  // same rent and frequency.
+  const buildDefaults = () => {
+    const start = defaultRenewalStart(tenant, todayISO());
+    const duration: LeaseDuration =
+      tenant.leaseDuration && tenant.leaseDuration !== "Periodic" ? (tenant.leaseDuration as LeaseDuration) : "12 Months";
+    return {
+      start,
+      duration,
+      end: computeLeaseEnd(start, duration),
+      rent: tenant.rentAmount.toString(),
+      frequency: tenant.rentFrequency,
+    };
+  };
+  const initial = buildDefaults();
+  const [start, setStart] = useState(initial.start);
+  const [duration, setDuration] = useState<LeaseDuration | "">(initial.duration);
+  const [end, setEnd] = useState<string>(initial.end);
+  const [rent, setRent] = useState(initial.rent);
+  const [frequency, setFrequency] = useState<RentFrequency>(initial.frequency);
   const [docFileName, setDocFileName] = useState("");
   const [docFileData, setDocFileData] = useState("");
+  const onOpenChange = (o: boolean) => {
+    setOpen(o);
+    if (!o) return;
+    const d = buildDefaults();
+    setStart(d.start);
+    setDuration(d.duration);
+    setEnd(d.end);
+    setRent(d.rent);
+    setFrequency(d.frequency);
+    setDocFileName("");
+    setDocFileData("");
+  };
+  const hasFixedEnd = !!tenant.leaseExpiry && tenant.leaseDuration !== "Periodic";
+  const fmtDay = (iso: string) =>
+    new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
   const onStart = (v: string) => {
     setStart(v);
@@ -8736,7 +8768,7 @@ export function RenewLeaseDialog({ tenant, trigger }: { tenant: Tenant; trigger?
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
         {trigger ?? (
           <Button size="icon" variant="ghost" title="Renew lease">
@@ -8748,9 +8780,30 @@ export function RenewLeaseDialog({ tenant, trigger }: { tenant: Tenant; trigger?
         <DialogHeader>
           <DialogTitle>Renew lease — {tenant.name}</DialogTitle>
         </DialogHeader>
+        <div className="rounded-md border bg-muted/40 p-2 text-xs">
+          <div className="font-medium">Current lease</div>
+          <div className="text-muted-foreground">
+            {tenant.leaseStart ? fmtDay(tenant.leaseStart) : "—"} →{" "}
+            {hasFixedEnd ? fmtDay(tenant.leaseExpiry!) : "periodic (no fixed end)"} ·{" "}
+            {fmtCurrency(tenant.rentAmount)}/{tenant.rentFrequency}
+            {tenant.bondAmount ? ` · bond ${fmtCurrency(tenant.bondAmount)}` : ""}
+          </div>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="New start date">
             <Input type="date" value={start} onChange={(e) => onStart(e.target.value)} />
+            <div className="mt-1 text-[11px] text-muted-foreground">
+              {hasFixedEnd
+                ? start === addDays(tenant.leaseExpiry!, 1)
+                  ? `Day after the current lease ends (${fmtDay(tenant.leaseExpiry!)})`
+                  : `Current lease ends ${fmtDay(tenant.leaseExpiry!)}`
+                : "No fixed end on the current lease — defaulted to today"}
+            </div>
+            {start < today && (
+              <div className="mt-1 text-[11px] text-amber-700">
+                This backdates the new term — a rent change would apply from this date.
+              </div>
+            )}
           </Field>
           <Field label="Duration">
             <Select value={duration || undefined} onValueChange={(v) => onDuration(v as LeaseDuration)}>
@@ -8787,6 +8840,9 @@ export function RenewLeaseDialog({ tenant, trigger }: { tenant: Tenant; trigger?
               <Input type="file" accept="application/pdf,image/*" onChange={(e) => onDocFile(e.target.files?.[0])} />
               {docFileName && <div className="mt-1 text-xs text-muted-foreground">📎 {docFileName}</div>}
             </Field>
+          </div>
+          <div className="text-[11px] text-muted-foreground sm:col-span-2">
+            Bond, special terms, pets and co-tenants carry over unchanged. The current term is archived to lease history.
           </div>
         </div>
         <DialogFooter>
