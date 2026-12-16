@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CalendarCheck2, Plus, Settings2, Trash2 } from "lucide-react";
+import { CalendarCheck2, Landmark, Plus, Settings2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,11 +16,13 @@ import {
 } from "@/components/ui/dialog";
 import { BillDetailDialog } from "@/components/BillDetailDialog";
 import { AddBillDialog } from "@/components/AddBillDialog";
-import { ausFinancialYear, buildFyOptions, fmtCurrency, todayISO } from "@/lib/calculations";
+import { ausFinancialYear, billOwed, buildFyOptions, fmtCurrency, fyRange, isBillOverdue, todayISO } from "@/lib/calculations";
 import {
   BILL_LINE_LABEL,
   buildFyBillTracker,
+  buildLoanTrackerRows,
   effectiveBillSchedule,
+  type LoanTrackerRow,
   type TrackerRow,
   type TrackerSlot,
 } from "@/lib/fyBillTracker";
@@ -34,6 +36,7 @@ import type {
   Expense,
   InsurancePolicy,
   LedgerEntry,
+  Loan,
   Property,
   PropertyBill,
   Tenant,
@@ -58,7 +61,36 @@ const STATE_CLASS: Record<TrackerSlot["state"], string> = {
   missing: "border-dashed border-destructive/60 text-destructive",
   upcoming: "border-dashed text-muted-foreground",
   na: "bg-muted/50 text-muted-foreground",
+  auto: "border-dashed border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-400",
 };
+
+/** "Instalment 3" → "Inst 3"; untitled bills fall back to their due month. */
+const instalmentLabel = (b: PropertyBill) =>
+  b.label ? b.label.replace(/^Instalment\s*/i, "Inst ") : `Due ${shortDate(b.dueDate)}`;
+
+function billChip(b: PropertyBill): { state: TrackerSlot["state"]; text: string } {
+  if (b.status === "Paid") return { state: "paid", text: `Paid ${money(b.paidAmount ?? b.amount)} · ${shortDate(b.paidDate ?? b.dueDate)}` };
+  const owed = billOwed(b);
+  const state = isBillOverdue(b) ? "overdue" : "due";
+  return { state, text: `${state === "overdue" ? "Overdue" : "Due"} ${shortDate(b.dueDate)} · ${money(owed)}` };
+}
+
+function loanSlotText(slot: TrackerSlot): string {
+  switch (slot.state) {
+    case "paid":
+      return `Paid ${money(slot.amount)} · ${shortDate(slot.date)}`;
+    case "auto":
+      return `Direct debit ${shortDate(slot.date)} · ${money(slot.amount)}`;
+    case "missing":
+      return `Not recorded · ${shortDate(slot.date)}`;
+    case "due":
+      return `Next ${shortDate(slot.date)} · ${money(slot.amount)}`;
+    case "upcoming":
+      return `${shortDate(slot.date)} · ${money(slot.amount)}`;
+    default:
+      return "—";
+  }
+}
 
 function slotText(slot: TrackerSlot, row: TrackerRow): string {
   const rent = row.line.type === "Rent";
@@ -78,6 +110,8 @@ function slotText(slot: TrackerSlot, row: TrackerRow): string {
       return rent ? (slot.expected ? `Expect ${money(slot.expected)}` : "—") : "Not yet";
     case "na":
       return row.line.status === "not_taken" ? "Not taken" : row.line.status === "not_applicable" ? "Not applicable" : "No tenant";
+    case "auto":
+      return "—";
   }
 }
 
@@ -88,6 +122,7 @@ export function FyBillTracker({
   ledger,
   tenants,
   insurancePolicies,
+  loans = [],
 }: {
   property: Property;
   bills: PropertyBill[];
@@ -95,12 +130,15 @@ export function FyBillTracker({
   ledger: LedgerEntry[];
   tenants: Tenant[];
   insurancePolicies: InsurancePolicy[];
+  loans?: Loan[];
 }) {
+  const { state } = useStore();
   const [fy, setFy] = useState(() => ausFinancialYear(todayISO()));
   const [setupOpen, setSetupOpen] = useState(false);
   const [addBillType, setAddBillType] = useState<BillType | null>(null);
   const schedule = effectiveBillSchedule(property, insurancePolicies, tenants);
   const rows = buildFyBillTracker({ schedule, fy, bills, expenses, ledger, tenants });
+  const loanRows = buildLoanTrackerRows({ loans, statements: state.loanStatements ?? [], fy });
   const fyOptions = buildFyOptions(4);
 
   return (
@@ -146,6 +184,9 @@ export function FyBillTracker({
                 </span>
               )}
             </div>
+            {row.slots.length === 1 && row.slots[0].bills.length > 1 ? (
+              <InstalmentChips slot={row.slots[0]} fy={fy} property={property} />
+            ) : (
             <div
               className={
                 row.slots.length === 12
@@ -165,7 +206,11 @@ export function FyBillTracker({
                 />
               ))}
             </div>
+            )}
           </div>
+        ))}
+        {loanRows.map((r) => (
+          <LoanRow key={r.loan.id} row={r} />
         ))}
         <p className="text-xs text-muted-foreground">
           Bills and payments are matched by type and due/paid date. Use <span className="font-medium">Set up</span> to
@@ -244,6 +289,95 @@ function Slot({
   return (
     <div className={cls} title={title || undefined}>
       {body}
+    </div>
+  );
+}
+
+/** A yearly bill paid by instalments: one chip per instalment, marking those due outside this FY
+ * (a land tax plan running Apr–Dec straddles 30 June). */
+function InstalmentChips({ slot, fy, property }: { slot: TrackerSlot; fy: string; property: Property }) {
+  const { start, end } = fyRange(fy);
+  return (
+    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-5">
+      {slot.bills.map((b) => {
+        const chip = billChip(b);
+        const where = b.dueDate < start ? " · prev FY" : b.dueDate > end ? " · next FY" : "";
+        return (
+          <BillDetailDialog
+            key={b.id}
+            bill={b}
+            propertyLabel={propertyLabel(property)}
+            trigger={
+              <button
+                type="button"
+                className={`w-full rounded-md border px-2 py-1.5 text-left text-xs transition-opacity hover:opacity-80 ${STATE_CLASS[chip.state]}`}
+                title={`${b.label ?? b.billType} — ${money(b.amount)} due ${b.dueDate} (${b.status})`}
+              >
+                <span className="block text-[10px] uppercase tracking-wide opacity-70">
+                  {instalmentLabel(b)}
+                  {where}
+                </span>
+                <span className="block truncate font-medium">{chip.text}</span>
+              </button>
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function LoanRow({ row }: { row: LoanTrackerRow }) {
+  const { loan } = row;
+  const acct = loan.accountNumber ? ` ····${loan.accountNumber.slice(-4)}` : "";
+  const from = loan.linkedBankAccount?.trim();
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+        <span className="flex items-center gap-1.5 font-medium">
+          <Landmark className="h-3.5 w-3.5 text-muted-foreground" />
+          {loan.bankName} loan{acct}
+          <span className="text-xs font-normal text-muted-foreground">
+            {(loan.repaymentFrequency ?? "Monthly").toLowerCase()} {money(row.perRepayment)}
+          </span>
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {row.next ? `Next ${shortDate(row.next.date)} · ${money(row.next.amount)}` : ""}
+          {row.paidTotal > 0 ? ` · ${money(row.paidTotal)} recorded this FY` : ""}
+        </span>
+      </div>
+      <div className="text-xs">
+        <span
+          className={
+            loan.isDirectDebit
+              ? "rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+              : "rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+          }
+        >
+          {loan.isDirectDebit ? "Direct debit" : "Manual payment"}
+        </span>
+        <span className="ml-1.5 text-muted-foreground">
+          {from ? `From: ${from}` : "Paying account not set — add it on the loan"}
+        </span>
+      </div>
+      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 xl:grid-cols-6">
+        {row.slots.map((slot) => (
+          <div
+            key={slot.key}
+            className={`w-full rounded-md border px-2 py-1.5 text-left text-xs ${STATE_CLASS[slot.state]}`}
+            title={
+              slot.state === "auto"
+                ? "Direct debit — assumed paid; no loan statement on file for this month"
+                : slot.state === "missing"
+                  ? "No repayment recorded — upload the loan statement or record it on the loan"
+                  : undefined
+            }
+          >
+            <span className="block text-[10px] uppercase tracking-wide opacity-70">{slot.label}</span>
+            <span className="block truncate font-medium">{loanSlotText(slot)}</span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

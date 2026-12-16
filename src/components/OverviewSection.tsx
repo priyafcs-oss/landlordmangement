@@ -324,6 +324,7 @@ export function OverviewSection({
               ledger={ledger}
               tenants={tenants}
               insurancePolicies={insurancePolicies}
+              loans={loans}
             />
           )}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -525,19 +526,25 @@ export function OverviewSection({
                 )}
               </div>
 
-              {nextRepaymentPerLoan.length > 0 && (
+              {nextRepaymentPerLoan.length > 0 && !singleProperty && (
                 <div className="space-y-2 border-t pt-3">
                   <span className="flex items-center gap-1 text-xs text-muted-foreground">
                     <Landmark className="h-3 w-3" /> Next repayment per loan
                   </span>
                   <div className="space-y-1.5">
                     {nextRepaymentPerLoan.map((r) => (
-                      <div key={r.loanId} className="flex items-center justify-between rounded-md border p-2 text-xs">
-                        <span className="font-medium">
+                      <div key={r.loanId} className="flex items-center justify-between gap-2 rounded-md border p-2 text-xs">
+                        <span className="min-w-0 font-medium">
                           {r.bankName}
                           {r.accountNumber ? ` ····${r.accountNumber.slice(-4)}` : ""}
                           <span className="ml-1 font-normal text-muted-foreground">
                             · {r.propertyLabel} · {r.repaymentFrequency}
+                          </span>
+                          <span className="mt-0.5 block font-normal text-muted-foreground">
+                            <span className={r.isDirectDebit ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}>
+                              {r.isDirectDebit ? "Direct debit" : "Manual payment"}
+                            </span>
+                            {r.linkedBankAccount ? ` · from ${r.linkedBankAccount}` : ""}
                           </span>
                         </span>
                         <span className="text-right">

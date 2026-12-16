@@ -104,6 +104,9 @@ export interface UpcomingRepaymentItem {
   loanId: string;
   bankName: string;
   accountNumber?: string;
+  isDirectDebit?: boolean;
+  /** Which account the repayment comes out of (free text on the loan). */
+  linkedBankAccount?: string;
   propertyLabel: string;
   repaymentFrequency: string;
   dueDate: string;
@@ -122,7 +125,7 @@ export interface UpcomingRepaymentsSummary {
 /** The per-repayment amount for one loan, whatever its cadence — monthlyEmi is always a monthly
  * figure (see computeCashflowSeries), so a weekly/fortnightly loan's own instalment is derived
  * from it rather than stored separately. */
-function perRepaymentAmount(loan: Loan): number {
+export function perRepaymentAmount(loan: Pick<Loan, "monthlyEmi" | "repaymentFrequency">): number {
   const monthly = loan.monthlyEmi || 0;
   if (loan.repaymentFrequency === "Weekly") return (monthly * 12) / 52;
   if (loan.repaymentFrequency === "Fortnightly") return (monthly * 12) / 26;
@@ -189,6 +192,8 @@ export function computeUpcomingRepayments(loans: Loan[], properties: Property[],
         loanId: loan.id,
         bankName: loan.bankName,
         accountNumber: loan.accountNumber,
+        isDirectDebit: loan.isDirectDebit,
+        linkedBankAccount: loan.linkedBankAccount,
         propertyLabel: label,
         repaymentFrequency: loan.repaymentFrequency ?? "Monthly",
         dueDate: d.toISOString().slice(0, 10),

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFyBillTracker,
+  buildLoanTrackerRows,
   defaultBillSchedule,
   fyWindows,
   missingBillCount,
 } from "@/lib/fyBillTracker";
-import type { BillScheduleLine, Expense, LedgerEntry, PropertyBill, Tenant } from "@/lib/types";
+import type { BillScheduleLine, Expense, LedgerEntry, Loan, LoanStatement, PropertyBill, Tenant } from "@/lib/types";
 
 const TODAY = "2026-12-16"; // FY 2026-2027, Q2
 const FY = "2026-2027";
@@ -131,5 +132,50 @@ describe("defaultBillSchedule", () => {
       ["Rent", "Monthly", "expected"],
     ]);
     expect(lines[3].expectedAmount).toBe(1440);
+  });
+});
+
+describe("yearly bill paid by an instalment plan across 30 June", () => {
+  it("keeps all 9 land tax instalments together, including the 3 due last FY", () => {
+    const dues = ["2026-04-20", "2026-04-20", "2026-06-19", "2026-07-20", "2026-08-19", "2026-09-18", "2026-10-19", "2026-11-18", "2026-12-18"];
+    const plan = dues.map((d, i) =>
+      bill({ id: `lt${i + 1}`, billType: "Land Tax", amount: 678, dueDate: d, label: `Instalment ${i + 1}`, billGroupId: "bg1", status: i < 8 ? "Paid" : "Unpaid", paidDate: i < 8 ? d : undefined }),
+    );
+    const [row] = run([line({ type: "Land Tax", frequency: "Annual" })], { bills: plan });
+    expect(row.slots[0].bills.map((b) => b.id)).toEqual(plan.map((b) => b.id));
+    expect(row.paidTotal).toBe(8 * 678);
+    expect(row.owedTotal).toBe(678);
+    expect(row.slots[0]).toMatchObject({ state: "due", date: "2026-12-18" });
+  });
+});
+
+describe("buildLoanTrackerRows", () => {
+  const loan = (over: Partial<Loan>) =>
+    ({ id: "ln1", propertyId: "p1", bankName: "ANZ", totalBalance: 1, interestRate: 6, monthlyEmi: 5000, repaymentFrequency: "Monthly", dueDayOfMonth: 8, nextRepaymentDate: "2027-01-08", isDirectDebit: false, ...over }) as Loan;
+  const stmt = (periodEnd: string, repaymentsMade?: number) => ({ id: periodEnd + repaymentsMade, loanId: "ln1", periodEnd, repaymentsMade }) as LoanStatement;
+
+  it("shows recorded repayments, unrecorded past ones, and the next one due", () => {
+    const [row] = buildLoanTrackerRows({
+      loans: [loan({})],
+      statements: [stmt("2026-07-08", 4960), stmt("2026-07-08", 4960), stmt("2026-07-08"), stmt("2026-08-10", 4960)],
+      fy: FY,
+      today: TODAY,
+    });
+    expect(row.slots.slice(0, 7).map((s) => s.state)).toEqual(["paid", "paid", "missing", "missing", "missing", "missing", "due"]);
+    expect(row.slots[0].amount).toBe(4960); // duplicate statement line counted once
+    expect(row.slots[6]).toMatchObject({ date: "2027-01-08", amount: 5000 });
+    expect(row.slots[7].state).toBe("upcoming");
+    expect(row.next).toEqual({ date: "2027-01-08", amount: 5000 });
+    expect(row.paidTotal).toBe(9920);
+  });
+
+  it("assumes past direct-debit repayments went through", () => {
+    const [row] = buildLoanTrackerRows({ loans: [loan({ isDirectDebit: true, dueDayOfMonth: 14, nextRepaymentDate: "2026-12-14" })], statements: [], fy: FY, today: TODAY });
+    expect(row.slots.slice(0, 6).map((s) => s.state)).toEqual(["auto", "auto", "auto", "auto", "auto", "auto"]);
+    expect(row.next?.date).toBe("2027-01-14");
+  });
+
+  it("skips paid-off loans and loans with no repayment amount", () => {
+    expect(buildLoanTrackerRows({ loans: [loan({ status: "Paid Off" }), loan({ monthlyEmi: 0 })], statements: [], fy: FY, today: TODAY })).toEqual([]);
   });
 });

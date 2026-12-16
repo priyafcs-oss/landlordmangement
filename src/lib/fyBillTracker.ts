@@ -5,12 +5,15 @@ import type {
   Expense,
   InsurancePolicy,
   LedgerEntry,
+  Loan,
+  LoanStatement,
   Property,
   PropertyBill,
   Tenant,
 } from "@/lib/types";
 import { billOwed, fyRange, isBillOverdue, todayISO } from "@/lib/calculations";
 import { rentPayments, rentPerPeriod } from "@/lib/tenancy";
+import { perRepaymentAmount, repaymentAnchor } from "@/lib/overview";
 
 /** Expense categories that count as a payment for each tracked bill line — for bills paid without
  * a bill record (land tax paid by hand, water deducted on an agent statement). */
@@ -36,7 +39,8 @@ export const BILL_LINE_LABEL: Record<BillScheduleType, string> = {
   Rent: "Rent income",
 };
 
-export type SlotState = "paid" | "part" | "due" | "overdue" | "missing" | "upcoming" | "na";
+/** auto = a direct-debit loan repayment that has passed but has no statement on file (assumed paid). */
+export type SlotState = "paid" | "part" | "due" | "overdue" | "missing" | "upcoming" | "na" | "auto";
 
 export interface TrackerSlot {
   key: string;
@@ -53,6 +57,8 @@ export interface TrackerSlot {
   date?: string;
   bills: PropertyBill[];
   expenses: Expense[];
+  /** Everything already paid in this slot — set even while part of it is still due. */
+  paid?: number;
   /** Covered by one payment for the whole year, made in an earlier slot. */
   coveredByAnnual?: boolean;
 }
@@ -175,9 +181,18 @@ function billRow(
 ): TrackerSlot[] {
   const { start: fyStart, end: fyEnd } = fyRange(fy);
   const linked = new Set(bills.map((b) => b.linkedExpenseId).filter(Boolean) as string[]);
-  const lineBills = bills.filter(
-    (b) => b.billType === line.type && b.dueDate >= fyStart && b.dueDate <= fyEnd,
-  );
+  const typeBills = bills.filter((b) => b.billType === line.type);
+  const inFy = typeBills.filter((b) => b.dueDate >= fyStart && b.dueDate <= fyEnd);
+  // A yearly bill paid by instalments is one assessment even when its plan runs across 30 June
+  // (NSW land tax is a calendar-year tax — e.g. 9 instalments Apr–Dec): keep the whole plan
+  // together, so every instalment shows, not just the ones due inside this FY.
+  const groups = new Set(inFy.map((b) => b.billGroupId).filter(Boolean) as string[]);
+  const lineBills =
+    line.frequency === "Annual"
+      ? typeBills
+          .filter((b) => (b.dueDate >= fyStart && b.dueDate <= fyEnd) || (!!b.billGroupId && groups.has(b.billGroupId)))
+          .sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0))
+      : inFy;
   const cats = EXPENSE_CATEGORIES_FOR[line.type] ?? [];
   const lineExpenses = expenses.filter((e) => {
     const d = e.paidDate ?? e.date;
@@ -196,7 +211,8 @@ function billRow(
   let annualPaidAt: string | null = null; // end of the window holding a whole-year payment
 
   return windows.map((w) => {
-    const sb = lineBills.filter((b) => b.dueDate >= w.start && b.dueDate <= w.end);
+    const sb =
+      windows.length === 1 ? lineBills : lineBills.filter((b) => b.dueDate >= w.start && b.dueDate <= w.end);
     const se = lineExpenses.filter((e) => {
       const d = e.paidDate ?? e.date;
       return d >= w.start && d <= w.end;
@@ -206,6 +222,7 @@ function billRow(
     if (sb.length || se.length) {
       const owing = sb.filter((b) => billOwed(b) > 0.005);
       const paid = sb.reduce((s, b) => s + paidAmountOf(b), 0) + se.reduce((s, e) => s + e.cost, 0);
+      slot.paid = paid;
       if (owing.length) {
         slot.state = owing.some((b) => isBillOverdue(b, today)) ? "overdue" : "due";
         slot.amount = owing.reduce((s, b) => s + billOwed(b), 0);
@@ -302,7 +319,10 @@ export function buildFyBillTracker(params: {
       line,
       label: BILL_LINE_LABEL[line.type],
       slots,
-      paidTotal: sum((s) => s.state === "paid" || s.state === "part"),
+      paidTotal: slots.reduce(
+        (acc, s) => acc + (s.paid ?? (s.state === "paid" || s.state === "part" ? (s.amount ?? 0) : 0)),
+        0,
+      ),
       owedTotal: sum((s) => s.state === "due" || s.state === "overdue"),
       expectedTotal: rentExpected ?? (line.status === "expected" ? line.expectedAmount : undefined),
       missingCount: slots.filter((s) => s.state === "missing").length,
@@ -313,4 +333,114 @@ export function buildFyBillTracker(params: {
 /** Missing bills (not rent) across the tracker — for the Overview's status line. */
 export function missingBillCount(rows: TrackerRow[]): number {
   return rows.filter((r) => r.line.type !== "Rent").reduce((s, r) => s + r.missingCount, 0);
+}
+
+export interface LoanTrackerRow {
+  loan: Loan;
+  slots: TrackerSlot[];
+  /** Repayments recorded from loan statements this FY. */
+  paidTotal: number;
+  /** What the schedule says falls due this FY. */
+  expectedTotal: number;
+  perRepayment: number;
+  /** The next scheduled repayment from today. */
+  next?: { date: string; amount: number };
+}
+
+const addMonthsISO = (iso: string, n: number, day: number) => {
+  const m0 = parseInt(iso.slice(5, 7), 10) - 1 + n;
+  const y = parseInt(iso.slice(0, 4), 10) + Math.floor(m0 / 12);
+  const m = (((m0 % 12) + 12) % 12) + 1;
+  return `${y}-${pad(m)}-${pad(Math.min(day, lastDayOf(y, m)))}`;
+};
+const addDaysISO = (iso: string, n: number) =>
+  new Date(Date.parse(iso.slice(0, 10) + "T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
+
+/** Every scheduled repayment date of a loan within [start, end] — the schedule is anchored on the
+ * next repayment date (or repayment day) and runs backwards as well as forwards from it. */
+export function loanDueDates(
+  loan: Pick<Loan, "nextRepaymentDate" | "dueDayOfMonth" | "repaymentFrequency">,
+  start: string,
+  end: string,
+  today = todayISO(),
+): string[] {
+  const anchor = repaymentAnchor(loan, today);
+  if (!anchor) return [];
+  const out: string[] = [];
+  if (!loan.repaymentFrequency || loan.repaymentFrequency === "Monthly") {
+    const day = loan.dueDayOfMonth ?? parseInt(anchor.slice(8, 10), 10);
+    for (let i = 0; i < 15; i++) {
+      const d = addMonthsISO(start, i, day);
+      if (d > end) break;
+      if (d >= start) out.push(d);
+    }
+    return out;
+  }
+  const step = loan.repaymentFrequency === "Weekly" ? 7 : 14;
+  const offset = Math.floor(daysBetween(anchor, start) / step);
+  let d = addDaysISO(anchor, offset * step);
+  for (let i = 0; d <= end && i < 80; i++, d = addDaysISO(d, step)) if (d >= start) out.push(d);
+  return out;
+}
+
+/** One row per open loan: each month of the FY shows the repayment recorded from loan statements,
+ * or — with none on file — the scheduled one (a past one counts as paid when it's a direct debit). */
+export function buildLoanTrackerRows(params: {
+  loans: Loan[];
+  statements: LoanStatement[];
+  fy: string;
+  today?: string;
+}): LoanTrackerRow[] {
+  const { loans, statements, fy, today = todayISO() } = params;
+  return loans
+    .filter((l) => l.status !== "Paid Off" && l.monthlyEmi > 0)
+    .map((loan) => {
+      const perRepayment = perRepaymentAmount(loan);
+      // The same statement line is sometimes on file twice (a re-uploaded statement) — count each
+      // date/amount once.
+      const seen = new Set<string>();
+      const repayments = statements
+        .filter((s) => s.loanId === loan.id && (s.repaymentsMade ?? 0) > 0 && (s.periodEnd || s.periodStart))
+        .map((s) => ({ date: (s.periodEnd || s.periodStart || "").slice(0, 10), amount: s.repaymentsMade ?? 0 }))
+        .filter((r) => {
+          const k = r.date + "|" + r.amount;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      let nextMarked = false;
+      const slots = fyWindows(fy, "Monthly").map((w): TrackerSlot => {
+        const due = loanDueDates(loan, w.start, w.end, today);
+        const expected = due.length * perRepayment;
+        const recorded = repayments.filter((r) => r.date >= w.start && r.date <= w.end);
+        const slot: TrackerSlot = { ...w, state: "upcoming", bills: [], expenses: [], expected, date: due[0] };
+        if (recorded.length) {
+          slot.state = "paid";
+          slot.amount = recorded.reduce((a, r) => a + r.amount, 0);
+          slot.date = recorded.map((r) => r.date).sort().at(-1);
+        } else if (!due.length) {
+          slot.state = "na";
+        } else if (due[due.length - 1] < today) {
+          slot.state = loan.isDirectDebit ? "auto" : "missing";
+          slot.amount = expected;
+        } else {
+          slot.amount = expected;
+          slot.date = due.find((d) => d >= today) ?? due[0];
+          if (!nextMarked) {
+            slot.state = "due";
+            nextMarked = true;
+          }
+        }
+        return slot;
+      });
+      const nextDate = loanDueDates(loan, today, addDaysISO(today, 400), today)[0];
+      return {
+        loan,
+        slots,
+        perRepayment,
+        paidTotal: slots.filter((s) => s.state === "paid").reduce((a, s) => a + (s.amount ?? 0), 0),
+        expectedTotal: slots.reduce((a, s) => a + (s.expected ?? 0), 0),
+        next: nextDate ? { date: nextDate, amount: perRepayment } : undefined,
+      };
+    });
 }
