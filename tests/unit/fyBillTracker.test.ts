@@ -286,3 +286,41 @@ describe("rent paid in advance counts in the months it covers (Junee St)", () =>
     expect(nov.state).toBe("missing");
   });
 });
+
+describe("manual rent payments laid back from the paid-up date (Cornelia Unit 2)", () => {
+  const pay = (tenantId: string, date: string, amount: number, description = "Payment received") =>
+    ({ id: tenantId + date + amount, tenantId, date, type: "Rent Payment", description, debit: 0, credit: amount }) as LedgerEntry;
+  const units = [{ id: "u2", label: "Unit 2" }];
+  const vinay = { id: "vinay", name: "Vinay", propertyId: "p1", rentAmount: 600, rentFrequency: "Weekly", leaseStart: "2025-11-07", vacatingDate: "2026-11-22", paidUpToDate: "2026-11-22", unitId: "u2" } as Tenant;
+  const robin = { id: "robin", name: "Robin", propertyId: "p1", rentAmount: 550, rentFrequency: "Weekly", leaseStart: "2026-11-22", paidUpToDate: "2026-12-19", unitId: "u2" } as Tenant;
+  const ledger = [
+    pay("vinay", "2026-10-11", 1200, "Payment received (14 days)"),
+    pay("vinay", "2026-10-19", 1710, "Payment received (19 days)"),
+    pay("vinay", "2026-10-29", 441.59, "Payment received (5 days)"),
+    pay("vinay", "2026-11-12", 972, "Facer landtax payment"),
+    pay("vinay", "2026-11-29", 464.45, "Pending rent deduction form Bond"),
+    pay("vinay", "2026-11-29", 100, "bond deduction for backyard mowing expense"),
+    // Robin: $2,200 bond paid in as a payment, then rent.
+    pay("robin", "2026-11-14", 2200),
+    pay("robin", "2026-11-22", 1100),
+    pay("robin", "2026-12-07", 1100),
+  ];
+
+  it("counts October's prepaid days in November, so Vinay's paid-up November shows received", () => {
+    const [row] = buildFyBillTracker({
+      schedule: [line({ type: "Rent", frequency: "Monthly" })],
+      fy: FY,
+      bills: [],
+      expenses: [],
+      ledger,
+      tenants: [vinay, robin],
+      units,
+      today: TODAY,
+    });
+    const nov = row.slots[4];
+    expect(nov.state).toBe("paid");
+    // Vinay 1–22 Nov at $600/wk + Robin 22–30 Nov at $550/wk, nothing from Robin's bond before the 22nd.
+    const perDay = (w: number) => (w * 52) / 365;
+    expect(nov.amount).toBeCloseTo(perDay(600) * 22 + perDay(550) * 9, -1);
+  });
+});

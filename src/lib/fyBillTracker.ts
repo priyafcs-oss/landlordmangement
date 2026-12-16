@@ -336,24 +336,76 @@ export function rentCoverage(e: Pick<LedgerEntry, "description">): { start: stri
   return span >= 0 && span <= 400 ? { start, end } : undefined;
 }
 
-/** How much of a rent payment belongs to [start, end]: spread evenly over the days it covers
- * (rent paid in advance counts in the months it pays for), or all of it on its received date. */
-function rentShareIn(e: LedgerEntry, start: string, end: string): number {
-  const cover = rentCoverage(e);
-  if (!cover) return e.date >= start && e.date <= end ? e.credit : 0;
-  return e.credit * shareOf(cover, start, end) * ((daysBetween(start, end) + 1) / (daysBetween(cover.start, cover.end) + 1));
+const dayNum = (iso: string) => Math.round(Date.parse(iso.slice(0, 10) + "T00:00:00Z") / 86_400_000);
+
+/** A rent payment laid out over the days it pays for, as [from, to) in day numbers (fractional —
+ * a $300 payment at $85.71/day covers 3.5 days). */
+interface RentSpan {
+  entry: LedgerEntry;
+  from: number;
+  to: number;
+  /** Days before this (the lease start) never count — working back from the paid-up date, money
+   * that wasn't rent (a bond paid in as a "payment", say) would otherwise land before the tenancy. */
+  floor?: number;
+}
+
+/** Where each rent payment's days fall, so rent counts in the months it pays for:
+ *  - an agent statement line says so ("Paid from 23/08/2026 to 17/10/2026");
+ *  - other payments (manual / bank feed, "Payment received (14 days)") are laid end to end
+ *    backwards from the tenant's paid-up date at their daily rent — the same arithmetic as the
+ *    Rental Hub's "paid up to", so the latest payment covers the days just before that date;
+ *  - with no paid-up date or rent on file, a payment counts on the day it was received. */
+export function rentSpans(payments: LedgerEntry[], tenants: Tenant[]): RentSpan[] {
+  const out: RentSpan[] = [];
+  const byTenant = new Map<string, LedgerEntry[]>();
+  for (const e of payments) {
+    const cover = rentCoverage(e);
+    if (cover) {
+      out.push({ entry: e, from: dayNum(cover.start), to: dayNum(cover.end) + 1 });
+      continue;
+    }
+    byTenant.set(e.tenantId, [...(byTenant.get(e.tenantId) ?? []), e]);
+  }
+  for (const [tenantId, list] of byTenant) {
+    const t = tenants.find((x) => x.id === tenantId);
+    const daily = t ? rentPerPeriod(t.rentAmount || 0, t.rentFrequency, "Yearly") / 365 : 0;
+    if (!t?.paidUpToDate || !(daily > 0)) {
+      for (const e of list) out.push({ entry: e, from: dayNum(e.date), to: dayNum(e.date) + 1 });
+      continue;
+    }
+    let to = dayNum(t.paidUpToDate) + 1;
+    const floor = t.leaseStart ? dayNum(t.leaseStart) : undefined;
+    const newestFirst = [...list].sort((a, b) =>
+      a.date !== b.date ? (a.date < b.date ? 1 : -1) : (a.created_at ?? "") < (b.created_at ?? "") ? 1 : -1,
+    );
+    for (const e of newestFirst) {
+      const from = to - e.credit / daily;
+      out.push({ entry: e, from, to, floor });
+      to = from;
+    }
+  }
+  return out;
+}
+
+/** How much of a payment's span falls in [start, end] (inclusive ISO dates). */
+function spanShareIn(sp: RentSpan, start: string, end: string): number {
+  const lo = Math.max(sp.from, sp.floor ?? -Infinity, dayNum(start));
+  const hi = Math.min(sp.to, dayNum(end) + 1);
+  if (hi <= lo) return 0;
+  return sp.entry.credit * ((hi - lo) / (sp.to - sp.from));
 }
 
 function rentRow(fy: string, ledger: LedgerEntry[], periods: TenancyPeriod[], today: string): TrackerSlot[] {
   const tenants = periods.map((p) => p.tenant);
-  const payments = rentPayments(ledger, tenants);
+  const spans = rentSpans(rentPayments(ledger, tenants), tenants);
   return fyWindows(fy, "Monthly").map((w) => {
     const expected = periods.reduce(
       (s, p) => s + rentPerPeriod(p.tenant.rentAmount || 0, p.tenant.rentFrequency, "Monthly") * shareOf(p, w.start, w.end),
       0,
     );
-    const entries = payments.filter((e) => rentShareIn(e, w.start, w.end) > 0.005);
-    const received = Math.round(entries.reduce((s, e) => s + rentShareIn(e, w.start, w.end), 0) * 100) / 100;
+    const inWindow = spans.filter((sp) => spanShareIn(sp, w.start, w.end) > 0.005);
+    const entries = inWindow.map((sp) => sp.entry);
+    const received = Math.round(inWindow.reduce((s, sp) => s + spanShareIn(sp, w.start, w.end), 0) * 100) / 100;
     const slot: TrackerSlot = {
       ...w,
       state: "upcoming",
