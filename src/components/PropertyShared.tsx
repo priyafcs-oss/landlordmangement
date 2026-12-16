@@ -1798,8 +1798,9 @@ function ProposalPropertyRow({
       {propertyId ? (
         <span className="text-xs text-muted-foreground">Property{proposal.propertyId ? " (wrong match? change it)" : ""}:</span>
       ) : (
-        <span className="text-xs text-destructive">
-          No property matched{proposal.rawPropertyAddress ? ` — "${proposal.rawPropertyAddress}"` : ""}
+        <span className="text-xs font-medium text-destructive">
+          Property required — pick one to continue
+          {proposal.rawPropertyAddress ? ` (document says "${proposal.rawPropertyAddress}")` : " (none matched)"}:
         </span>
       )}
       <PropertyPicker propertyId={propertyId} onChange={onChange} />
