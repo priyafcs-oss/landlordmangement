@@ -37,6 +37,7 @@ export const TABLES = {
   providerDocuments: "provider_documents",
   personalDocuments: "personal_documents",
   reminders: "reminders",
+  aiEditLog: "ai_edit_log",
 } as const;
 
 export const SETTINGS_TABLE = "app_settings";

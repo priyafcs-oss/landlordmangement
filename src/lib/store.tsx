@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type {
   AppState,
+  AiEditLogEntry,
   Property,
   Tenant,
   LedgerEntry,
@@ -164,6 +165,7 @@ const empty: AppState = {
   providerDocuments: [],
   personalDocuments: [],
   reminders: [],
+  aiEditLog: [],
   aiConfig: defaultAi,
   landlordProfile: defaultProfile,
   bills: [],
@@ -242,7 +244,7 @@ interface StoreCtx {
   deleteLedger: (id: string) => void;
   updateLedger: (id: string, patch: Partial<LedgerEntry>) => void;
 
-  addInvoice: (i: Omit<TenantInvoice, "id">) => void;
+  addInvoice: (i: Omit<TenantInvoice, "id">) => string;
   updateInvoice: (id: string, i: Partial<TenantInvoice>) => void;
   deleteInvoice: (id: string) => void;
 
@@ -357,6 +359,9 @@ interface StoreCtx {
   deletePersonalDocument: (id: string) => void;
 
   addReminder: (r: Omit<Reminder, "id">) => void;
+  /** Records a change the AI Assistant made (after the landlord clicked Apply). */
+  addAiEditLog: (e: Omit<AiEditLogEntry, "id">) => void;
+  updateAiEditLog: (id: string, patch: Partial<AiEditLogEntry>) => void;
   updateReminder: (id: string, r: Partial<Reminder>) => void;
   deleteReminder: (id: string) => void;
   /** Records done/dismissed on an invoice-derived reminder, creating its row on first use. */
@@ -493,6 +498,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         settings,
         personalDocuments,
         reminders,
+        aiEditLog,
       ] = await Promise.all([
         selectAll<Property>(TABLES.properties),
         selectAll<Tenant>(TABLES.tenants),
@@ -528,6 +534,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         loadSettings(),
         selectAll<PersonalDocument>(TABLES.personalDocuments),
         selectAll<Reminder>(TABLES.reminders),
+        selectAll<AiEditLogEntry>(TABLES.aiEditLog),
       ]);
       // Units predating PropertyUnit.id (added for dwelling-scoped tenancies/expenses) load with
       // no id — backfilled here AND written straight back to the DB so every consumer always sees
@@ -582,6 +589,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         providerDocuments,
         personalDocuments,
         reminders,
+        aiEditLog,
         bills,
         aiProposals,
         emailInboxLog,
@@ -1046,6 +1054,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const invoices = [...s.invoices, row];
         return { ...s, invoices, tenants: recomputePaidUp(row.tenantId, s.tenants, s.ledger, s.rentChanges, invoices) };
       });
+      return row.id;
     },
     // An invoice is a charge on the tenant's one account, so adding/changing/removing one moves
     // their paid-up-to date just like a payment does.
@@ -1549,6 +1558,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...s,
         personalDocuments: s.personalDocuments.map((d) => (d.id === id ? { ...d, ...patch } : d)),
       }));
+    },
+    addAiEditLog: (e) => {
+      const row: AiEditLogEntry = { ...e, id: uid("aiedit"), created_at: new Date().toISOString() };
+      void upsertRow(TABLES.aiEditLog, row as unknown as Record<string, unknown>);
+      set((s) => ({ ...s, aiEditLog: [row, ...(s.aiEditLog ?? [])] }));
+    },
+    updateAiEditLog: (id, patch) => {
+      void updateRow(TABLES.aiEditLog, id, patch as Record<string, unknown>);
+      set((s) => ({ ...s, aiEditLog: (s.aiEditLog ?? []).map((r) => (r.id === id ? { ...r, ...patch } : r)) }));
     },
     addReminder: (r) => {
       const row: Reminder = { ...r, id: uid("rem") };

@@ -2,7 +2,7 @@ import { corsHeaders } from "../_shared/cors.ts";
 import { requireUser } from "../_shared/http.ts";
 import { callGeminiJSON } from "../parse-inbound-bill/gemini.ts";
 import { COPILOT_RESPONSE_SCHEMA, buildChatParts } from "../_shared/planSchema.ts";
-import type { RawPlanStep } from "../_shared/planSchema.ts";
+import type { RawEdit, RawPlanStep } from "../_shared/planSchema.ts";
 
 interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -12,6 +12,8 @@ interface ChatMessage {
 interface CopilotResponse {
   answer?: string | null;
   steps?: RawPlanStep[] | null;
+  /** Suggested edits to existing records — applied only when the landlord clicks Apply. */
+  edits?: RawEdit[] | null;
 }
 
 /**
@@ -74,7 +76,7 @@ Deno.serve(async (req) => {
 
   try {
     const result = await callGeminiJSON<CopilotResponse>(apiKey, parts, COPILOT_RESPONSE_SCHEMA);
-    return new Response(JSON.stringify({ answer: result.answer ?? null, steps: result.steps ?? null }), {
+    return new Response(JSON.stringify({ answer: result.answer ?? null, steps: result.steps ?? null, edits: (result.edits ?? []).slice(0, 10) }), {
       status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

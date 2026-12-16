@@ -913,6 +913,23 @@ export interface Reminder {
   dismissed: boolean;
 }
 
+/** One change the AI Assistant made after the landlord clicked Apply — see
+ * supabase/migrations/20261218100000_ai_edit_log.sql and src/lib/aiEdits.ts. */
+export interface AiEditLogEntry {
+  id: string;
+  created_at?: string;
+  kind: "update_field" | "recharge_bill_line";
+  tableName: string;
+  recordId: string;
+  field?: string | null;
+  oldValue?: unknown;
+  newValue?: unknown;
+  extra?: { invoiceId?: string } | null;
+  summary: string;
+  reason?: string | null;
+  undoneAt?: string | null;
+}
+
 /** Common Australian individual-return categories for personal tax paperwork. */
 export const PERSONAL_DOCUMENT_CATEGORIES = [
   "Donation / gift receipt",
@@ -1576,6 +1593,7 @@ export interface AppState {
   providerDocuments: ProviderDocument[];
   personalDocuments: PersonalDocument[];
   reminders: Reminder[];
+  aiEditLog: AiEditLogEntry[];
   aiConfig: AiConfig;
   landlordProfile: LandlordProfile;
   bills: PropertyBill[];

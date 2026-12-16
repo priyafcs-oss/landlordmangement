@@ -89,7 +89,7 @@ describe("copilot-chat (real production handler, mocked fetch + Supabase client)
 
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json).toEqual({ answer: "You have 2 tenants in arrears.", steps: null });
+    expect(json).toEqual({ answer: "You have 2 tenants in arrears.", steps: null, edits: [] });
   });
 
   it("returns an ordered step plan for an action request, with answer null", async () => {
@@ -112,6 +112,17 @@ describe("copilot-chat (real production handler, mocked fetch + Supabase client)
     const json = await res.json();
     expect(json.answer).toBeNull();
     expect(json.steps).toEqual(steps);
+  });
+
+  it("passes suggested edits through, capped at 10", async () => {
+    const edits = Array.from({ length: 12 }, (_, i) => ({ editId: "e" + i, kind: "update_field", table: "bills", recordId: "b1", field: "notes", newValue: "x", summary: "s" }));
+    vi.mocked(fetch).mockResolvedValueOnce(geminiResponse({ answer: "Here is a fix", steps: null, edits }));
+    const res = await handler(
+      authedRequest({ messages: [{ role: "system", content: "PORTFOLIO_JSON: {}" }, { role: "user", content: "fix it" }] }),
+    );
+    const json = await res.json();
+    expect(json.answer).toBe("Here is a fix");
+    expect(json.edits).toHaveLength(10);
   });
 
   it("flattens the messages array into a single Gemini text part, not a structured chat-turns payload", async () => {

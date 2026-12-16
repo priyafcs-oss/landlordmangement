@@ -48,6 +48,23 @@ export interface RawPlanStep {
   loanMonthlyRepayment?: number | null;
 }
 
+/** A suggested change to an existing record — only ever a SUGGESTION: the landlord sees each one
+ * as before → after and clicks Apply (src/components/AiEditList.tsx). The client checks every edit
+ * against its own allow-list (src/lib/aiEdits.ts) before it can even be offered, so this schema
+ * is deliberately loose. */
+export interface RawEdit {
+  editId: string;
+  kind: string;
+  table: string;
+  recordId: string;
+  field?: string | null;
+  newValue?: string | null;
+  lineIndex?: number | null;
+  tenantId?: string | null;
+  summary: string;
+  reason?: string | null;
+}
+
 export const COPILOT_RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
@@ -88,6 +105,28 @@ export const COPILOT_RESPONSE_SCHEMA = {
           loanMonthlyRepayment: { type: "NUMBER", nullable: true },
         },
         required: ["stepId", "type", "summary"],
+      },
+    },
+    // Suggested edits to EXISTING records, shown alongside "answer" (never instead of it). At most
+    // ten. See RawEdit above.
+    edits: {
+      type: "ARRAY",
+      nullable: true,
+      items: {
+        type: "OBJECT",
+        properties: {
+          editId: { type: "STRING" },
+          kind: { type: "STRING", enum: ["update_field", "recharge_bill_line"] },
+          table: { type: "STRING" },
+          recordId: { type: "STRING" },
+          field: { type: "STRING", nullable: true },
+          newValue: { type: "STRING", nullable: true },
+          lineIndex: { type: "NUMBER", nullable: true },
+          tenantId: { type: "STRING", nullable: true },
+          summary: { type: "STRING" },
+          reason: { type: "STRING", nullable: true },
+        },
+        required: ["editId", "kind", "table", "recordId", "summary"],
       },
     },
   },

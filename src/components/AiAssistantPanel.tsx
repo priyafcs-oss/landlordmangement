@@ -4,6 +4,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { AiPlanStepList } from "@/components/AiPlanStepList";
+import { AiChangeLogButton, AiEditList } from "@/components/AiEditList";
 import { askAi, onAskAi } from "@/lib/askAi";
 import { useAiChat, type AiChatMsg } from "@/lib/useAiChat";
 
@@ -69,6 +70,13 @@ function ChatBubble({ m }: { m: AiChatMsg }) {
       </div>
       {m.plan ? (
         <AiPlanStepList steps={m.plan} />
+      ) : m.edits?.length ? (
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          {m.content && (
+            <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-muted px-4 py-2 text-sm">{m.content}</div>
+          )}
+          <AiEditList edits={m.edits} />
+        </div>
       ) : (
         <div
           className={
@@ -110,12 +118,15 @@ export function AiAssistantPanel() {
           <SheetTitle className="flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-primary" /> AI Assistant
           </SheetTitle>
-          <SheetDescription>Sees all your portfolio data. Ask a follow-up below.</SheetDescription>
+          <SheetDescription>Sees all your data and can suggest fixes — nothing changes until you click Apply.</SheetDescription>
         </SheetHeader>
         <AiChatView chat={chat} placeholder="Ask a follow-up…" />
-        <Button variant="ghost" size="sm" className="self-start gap-1 text-xs" onClick={chat.reset}>
-          <RotateCcw className="h-3 w-3" /> New conversation
-        </Button>
+        <div className="flex items-center justify-between gap-2">
+          <Button variant="ghost" size="sm" className="gap-1 text-xs" onClick={chat.reset}>
+            <RotateCcw className="h-3 w-3" /> New conversation
+          </Button>
+          <AiChangeLogButton />
+        </div>
       </SheetContent>
     </Sheet>
   );
