@@ -1,0 +1,124 @@
+import type { AiIntakeProposal, RentLedgerProposalPayload } from "@/lib/types";
+
+/** Something recorded from a statement — a ledger credit (money in) or an expense (money out). */
+export interface PostedLine {
+  amount: number;
+  date: string;
+}
+
+export interface PostedFromStatement {
+  in: PostedLine[];
+  out: PostedLine[];
+}
+
+export interface MissingLine {
+  kind: "in" | "out";
+  label: string;
+  date: string;
+  amount: number;
+}
+
+const dayMs = 86_400_000;
+const daysApart = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / dayMs;
+/** A correction made at review — cents rounding, a misread digit — still counts as the same line. */
+const closeAmount = (a: number, b: number) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.01);
+const CLOSE_DATE_DAYS = 3;
+
+/** Which of a statement's lines were actually recorded. Each line uses up one recorded record:
+ * an exact match (same date, same cent) first — so a statement with identical lines (4 × $27.50
+ * management fees) only counts as many as were really recorded — then a close match (amount within
+ * max($1, 1%), date within 3 days), so a line corrected at review ($530.89 → $530.00) isn't
+ * reported missing. Returns a boolean per line: true = recorded. */
+export function matchStatementLines(lines: PostedLine[], posted: PostedLine[]): boolean[] {
+  const used = posted.map(() => false);
+  const result = lines.map(() => false);
+  // Pass 1: exact.
+  lines.forEach((line, i) => {
+    const j = posted.findIndex((p, k) => !used[k] && p.date === line.date && p.amount.toFixed(2) === line.amount.toFixed(2));
+    if (j >= 0) {
+      used[j] = true;
+      result[i] = true;
+    }
+  });
+  // Pass 2: close, nearest first.
+  lines.forEach((line, i) => {
+    if (result[i]) return;
+    let best = -1;
+    let bestScore = Infinity;
+    posted.forEach((p, k) => {
+      if (used[k] || !closeAmount(p.amount, line.amount) || daysApart(p.date, line.date) > CLOSE_DATE_DAYS) return;
+      const score = Math.abs(p.amount - line.amount) + daysApart(p.date, line.date);
+      if (score < bestScore) {
+        bestScore = score;
+        best = k;
+      }
+    });
+    if (best >= 0) {
+      used[best] = true;
+      result[i] = true;
+    }
+  });
+  return result;
+}
+
+/** The statement's lines that never made it into the ledger. */
+export function missingStatementLines(payload: RentLedgerProposalPayload, posted: PostedFromStatement): MissingLine[] {
+  const tx = payload.transactions ?? [];
+  const ex = payload.expenseLines ?? [];
+  const txDone = matchStatementLines(tx, posted.in);
+  const exDone = matchStatementLines(ex, posted.out);
+  return [
+    ...tx.flatMap((t, i) => (txDone[i] ? [] : [{ kind: "in" as const, label: t.description || t.tenantName || "Payment", date: t.date, amount: t.amount }])),
+    ...ex.flatMap((e, i) =>
+      exDone[i] ? [] : [{ kind: "out" as const, label: e.description?.trim() || e.vendor || "Deduction", date: e.date, amount: e.amount }],
+    ),
+  ];
+}
+
+export interface StatementDiscrepancy {
+  statedIn: number;
+  statedOut: number;
+  postedIn: number;
+  postedOut: number;
+  missing: MissingLine[];
+}
+
+/** Flags an applied statement only when lines are genuinely missing: some stated line has no
+ * recorded match AND the money recorded doesn't reconcile to the statement's own net to owner. A
+ * correction made at review (the statement's figures agree with what was recorded) isn't a gap. */
+export function statementDiscrepancy(
+  statement: AiIntakeProposal,
+  posted: PostedFromStatement | undefined,
+): StatementDiscrepancy | null {
+  if (statement.status !== "applied" || !statement.sourceFileName) return null;
+  const payload = statement.payload as RentLedgerProposalPayload;
+  const p = posted ?? { in: [], out: [] };
+  const missing = missingStatementLines(payload, p);
+  if (missing.length === 0) return null;
+  const postedIn = p.in.reduce((s, l) => s + l.amount, 0);
+  const postedOut = p.out.reduce((s, l) => s + l.amount, 0);
+  if (payload.netToOwner !== undefined && payload.netToOwner !== null) {
+    const recordedNet = postedIn - postedOut + (payload.openingBalance ?? 0) - (payload.closingBalance ?? 0);
+    if (Math.abs(recordedNet - payload.netToOwner) <= 0.01) return null;
+  }
+  return {
+    statedIn: (payload.transactions ?? []).reduce((s, t) => s + t.amount, 0),
+    statedOut: (payload.expenseLines ?? []).reduce((s, e) => s + e.amount, 0),
+    postedIn,
+    postedOut,
+    missing,
+  };
+}
+
+/** "Not recorded from this statement: X $15.00 (2 Apr 2024) · …" — up to 5 lines. */
+export function describeMissing(missing: MissingLine[], fmtMoney: (n: number) => string): string {
+  const fmtDate = (iso: string) => {
+    const d = new Date(iso + "T00:00:00Z");
+    return Number.isNaN(d.getTime())
+      ? iso
+      : d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  };
+  const shown = missing.slice(0, 5).map((m) => `${m.label} ${fmtMoney(m.amount)} (${fmtDate(m.date)})`);
+  const more = missing.length > 5 ? ` · +${missing.length - 5} more` : "";
+  return `Not recorded from this statement: ${shown.join(" · ")}${more}. Click Open to add ${missing.length === 1 ? "it" : "them"}.`;
+}

@@ -15,6 +15,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { describeMissing, matchStatementLines, statementDiscrepancy, type PostedFromStatement } from "@/lib/statementReconcile";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
@@ -784,18 +785,27 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
         .filter((l) => l.source === "agent_statement" && l.sourceFileName === proposal.sourceFileName)
         .map((l) => ({ amount: l.credit, date: l.date }))
     : [];
-  const alreadyPostedTx = markAlreadyPosted(payload.transactions, postedTxForThisStatement);
+  const alreadyPostedTx = matchStatementLines(payload.transactions, postedTxForThisStatement);
+  // Records already accounted for line by line above must not count as "duplicates" of this same
+  // statement's other lines — a statement with two identical fees (2 × $38 on one date) otherwise
+  // had its unrecorded second fee flagged as a duplicate of its own recorded twin and left unticked.
+  const ledgerOutsideStatement = proposal.sourceFileName
+    ? state.ledger.filter((l) => l.sourceFileName !== proposal.sourceFileName)
+    : state.ledger;
+  const expensesOutsideStatement = proposal.sourceFileName
+    ? state.expenses.filter((e) => e.sourceFileName !== proposal.sourceFileName)
+    : state.expenses;
   // Rows that already look like a duplicate of a ledger entry that exists at mount time start
   // unchecked, so the landlord has to actively opt back in rather than silently re-posting them.
   const [included, setIncluded] = useState<boolean[]>(() =>
     payload.transactions.map((tx, i) => {
       if (alreadyPostedTx[i]) return false;
       const tId = defaultTenantFor(tx.tenantName);
-      return tId ? !findDuplicateLedgerEntry(state.ledger, { tenantId: tId, amount: tx.amount, date: tx.date }) : true;
+      return tId ? !findDuplicateLedgerEntry(ledgerOutsideStatement, { tenantId: tId, amount: tx.amount, date: tx.date }) : true;
     }),
   );
   const ledgerDuplicates = txRows.map((tx, i) =>
-    txTenantIds[i] ? findDuplicateLedgerEntry(state.ledger, { tenantId: txTenantIds[i], amount: tx.amount, date: tx.date }) : null,
+    txTenantIds[i] ? findDuplicateLedgerEntry(ledgerOutsideStatement, { tenantId: txTenantIds[i], amount: tx.amount, date: tx.date }) : null,
   );
   // Same "already posted from THIS statement" precision as postedTxForThisStatement above,
   // applied to the deduction lines.
@@ -804,7 +814,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
         .filter((e) => e.source === "agent_statement" && e.sourceFileName === proposal.sourceFileName && e.propertyId === propertyId)
         .map((e) => ({ amount: e.cost, date: e.date }))
     : [];
-  const alreadyPostedExp = markAlreadyPosted(expenseLines, postedExpForThisStatement);
+  const alreadyPostedExp = matchStatementLines(expenseLines, postedExpForThisStatement);
   // Rows that already look like a duplicate of a Bill/Expense that exists at mount time start
   // unchecked too — same guardrail as the rent-income rows above (findDuplicateLedgerEntry),
   // just against Bills/Expenses via findDuplicateRecord since a deduction posts as an Expense,
@@ -813,7 +823,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
   const [expensesIncluded, setExpensesIncluded] = useState<boolean[]>(() =>
     expenseLines.map((e, i) => {
       if (alreadyPostedExp[i]) return false;
-      return !findDuplicateRecord(state.bills, state.expenses, {
+      return !findDuplicateRecord(state.bills, expensesOutsideStatement, {
         propertyId: propertyId || undefined,
         vendorOrDescription: e.vendor,
         amount: e.amount,
@@ -822,7 +832,7 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
     }),
   );
   const expenseDuplicates = expRows.map((e) =>
-    findDuplicateRecord(state.bills, state.expenses, {
+    findDuplicateRecord(state.bills, expensesOutsideStatement, {
       propertyId: propertyId || undefined,
       vendorOrDescription: e.vendor,
       amount: e.amount,
@@ -950,7 +960,44 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
         })
       : [];
 
+  // Lines left unticked that aren't already recorded from this statement — never skipped silently.
+  const [skipPrompt, setSkipPrompt] = useState<{ key: string; label: string; amount: number; date: string; reason: string }[] | null>(null);
+  const requestConfirm = () => {
+    if (txRows.some((_, i) => included[i] && !txTenantIds[i])) {
+      return toast.error("Assign a tenant to every included payment first");
+    }
+    const txRecorded = matchStatementLines(txRows, postedTxForThisStatement);
+    const expRecorded = matchStatementLines(expRows, postedExpForThisStatement);
+    const skipped = [
+      ...txRows.flatMap((tx, i) => {
+        if (included[i] || txRecorded[i]) return [];
+        const dup = ledgerDuplicates[i];
+        return [{
+          key: `tx${i}`,
+          label: tx.description || "Payment",
+          amount: tx.amount,
+          date: tx.date,
+          reason: dup ? `looks like a payment already recorded on ${dup.date}` : "unticked",
+        }];
+      }),
+      ...expRows.flatMap((e, i) => {
+        if (expensesIncluded[i] || expRecorded[i]) return [];
+        const dup = expenseDuplicates[i];
+        return [{
+          key: `ex${i}`,
+          label: e.description?.trim() || e.vendor || "Deduction",
+          amount: e.amount,
+          date: e.date,
+          reason: dup ? `looks like a duplicate of "${dup.label}" (${dup.date})` : "unticked",
+        }];
+      }),
+    ];
+    if (skipped.length > 0) return setSkipPrompt(skipped);
+    confirm();
+  };
+
   const confirm = () => {
+    setSkipPrompt(null);
     if (txRows.some((_, i) => included[i] && !txTenantIds[i])) {
       return toast.error("Assign a tenant to every included payment first");
     }
@@ -1409,13 +1456,45 @@ function RentLedgerProposalCard({ proposal, onDismiss }: { proposal: AiIntakePro
         )}
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button size="sm" onClick={confirm}>
+          <Button size="sm" onClick={requestConfirm}>
             Confirm &amp; Add Payments
           </Button>
           <Button size="sm" variant="outline" onClick={onDismiss}>
             Dismiss
           </Button>
         </div>
+        <Dialog open={!!skipPrompt} onOpenChange={(o) => !o && setSkipPrompt(null)}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                {skipPrompt?.length === 1 ? "1 line won't be recorded" : `${skipPrompt?.length ?? 0} lines won't be recorded`}
+              </DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              These lines from the statement are unticked, so they won't go into the ledger. Go back and tick any that should be
+              recorded.
+            </p>
+            <ul className="space-y-1.5 text-sm">
+              {skipPrompt?.map((l) => (
+                <li key={l.key} className="rounded border p-2">
+                  <div className="flex justify-between gap-2">
+                    <span className="min-w-0 truncate font-medium">{l.label}</span>
+                    <span className="shrink-0">{fmtCurrency(l.amount)}</span>
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {l.date} · {l.reason}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" onClick={() => setSkipPrompt(null)}>
+                Go back
+              </Button>
+              <Button onClick={confirm}>Record without them</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
     </DocumentReviewCard>
     </ReparseContext.Provider>
   );
@@ -7342,66 +7421,28 @@ function buildPostedTotalsByStatement(
   expenses: Expense[],
   tenants: Tenant[],
   propertyId: string,
-): Map<string, { in: number; out: number }> {
+): Map<string, PostedFromStatement> {
   const tenantIdsAtProperty = new Set(tenants.filter((t) => t.propertyId === propertyId).map((t) => t.id));
-  const map = new Map<string, { in: number; out: number }>();
-  const bump = (name: string | null | undefined, moneyIn: number, moneyOut: number) => {
-    if (!name) return;
-    const cur = map.get(name) ?? { in: 0, out: 0 };
-    cur.in += moneyIn;
-    cur.out += moneyOut;
+  const map = new Map<string, PostedFromStatement>();
+  const add = (name: string | null | undefined, kind: "in" | "out", amount: number, date: string) => {
+    if (!name || !(amount > 0)) return;
+    const cur = map.get(name) ?? { in: [], out: [] };
+    cur[kind].push({ amount, date });
     map.set(name, cur);
   };
   for (const l of ledger) {
     if (l.source !== "agent_statement" || !tenantIdsAtProperty.has(l.tenantId)) continue;
-    bump(l.sourceFileName, l.credit, l.debit);
+    add(l.sourceFileName, "in", l.credit, l.date);
+    add(l.sourceFileName, "out", l.debit, l.date);
   }
   for (const e of expenses) {
     if (e.source !== "agent_statement" || e.propertyId !== propertyId) continue;
-    bump(e.sourceFileName, 0, e.cost);
+    add(e.sourceFileName, "out", e.cost, e.date);
   }
   return map;
 }
 
-/** A statement is only worth flagging once it's actually been marked applied — a still-pending
- * one legitimately has nothing posted yet, and a dismissed one was deliberately declined, so
- * neither is a real discrepancy. Returns null when there's nothing to flag (not applied, no
- * source file, or the posted totals already match within a cent). */
-function statementDiscrepancy(
-  statement: AiIntakeProposal,
-  posted: { in: number; out: number } | undefined,
-): { statedIn: number; statedOut: number; postedIn: number; postedOut: number } | null {
-  if (statement.status !== "applied" || !statement.sourceFileName) return null;
-  const { totalIn, totalOut } = statementTotalsOf(statement);
-  const postedIn = posted?.in ?? 0;
-  const postedOut = posted?.out ?? 0;
-  if (Math.abs(totalIn - postedIn) <= 0.01 && Math.abs(totalOut - postedOut) <= 0.01) return null;
-  return { statedIn: totalIn, statedOut: totalOut, postedIn, postedOut };
-}
 
-/** Consumes one already-posted match (same date, same amount) for each of a statement's own
- * lines in order, so a statement with more than one identical-looking line (same date, same
- * amount — the exact shape of the OwnershipStatement34_5032026 incident: two identical
- * management fees where only one had actually made it into the ledger) only marks as many of
- * them "already posted" as there really are matching posted records, leaving the rest correctly
- * flagged as still missing. Returns a boolean array parallel to `lines`: true = already posted. */
-function markAlreadyPosted<T extends { amount: number; date: string }>(
-  lines: T[],
-  posted: { amount: number; date: string }[],
-): boolean[] {
-  const remaining = new Map<string, number>();
-  for (const p of posted) {
-    const key = `${p.date}|${p.amount.toFixed(2)}`;
-    remaining.set(key, (remaining.get(key) ?? 0) + 1);
-  }
-  return lines.map((line) => {
-    const key = `${line.date}|${line.amount.toFixed(2)}`;
-    const n = remaining.get(key) ?? 0;
-    if (n <= 0) return false;
-    remaining.set(key, n - 1);
-    return true;
-  });
-}
 
 /**
  * Every rent statement ("agent statement") uploaded/emailed for this property, with the same
@@ -7563,9 +7604,11 @@ function AgentStatementsSection({
                   <TriangleAlert className="h-3.5 w-3.5 shrink-0 cursor-help text-destructive" />
                 </TooltipTrigger>
                 <TooltipContent className="max-w-xs text-xs">
-                  Statement says In {fmtCurrency(discrepancy.statedIn)} · Out {fmtCurrency(discrepancy.statedOut)}, but only In{" "}
-                  {fmtCurrency(discrepancy.postedIn)} · Out {fmtCurrency(discrepancy.postedOut)} made it to the ledger — click Open to
-                  find and add what's missing.
+                  {describeMissing(discrepancy.missing, fmtCurrency)}
+                  <span className="mt-1 block opacity-80">
+                    Statement: In {fmtCurrency(discrepancy.statedIn)} · Out {fmtCurrency(discrepancy.statedOut)}. Recorded: In{" "}
+                    {fmtCurrency(discrepancy.postedIn)} · Out {fmtCurrency(discrepancy.postedOut)}.
+                  </span>
                 </TooltipContent>
               </Tooltip>
             )}
@@ -7885,12 +7928,12 @@ function OwnerLedgerSection({
   // disagree with what's on screen), compared against each statement's own extracted totals to
   // catch one whose review silently left something unticked (see statementDiscrepancy).
   const postedByStatement = useMemo(() => {
-    const map = new Map<string, { in: number; out: number }>();
+    const map = new Map<string, PostedFromStatement>();
     for (const r of rows) {
       if (!r.sourceFileName) continue;
-      const cur = map.get(r.sourceFileName) ?? { in: 0, out: 0 };
-      cur.in += r.moneyIn;
-      cur.out += r.moneyOut;
+      const cur = map.get(r.sourceFileName) ?? { in: [], out: [] };
+      if (r.moneyIn > 0) cur.in.push({ amount: r.moneyIn, date: r.date });
+      if (r.moneyOut > 0) cur.out.push({ amount: r.moneyOut, date: r.date });
       map.set(r.sourceFileName, cur);
     }
     return map;
@@ -8073,7 +8116,7 @@ function OwnerLedgerSection({
         <div className="mb-2 space-y-1 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-xs text-destructive">
           <div className="flex items-center gap-1.5 font-medium">
             <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
-            {discrepantStatements.length === 1 ? "1 statement doesn't match what's posted here:" : `${discrepantStatements.length} statements don't match what's posted here:`}
+            {discrepantStatements.length === 1 ? "1 statement has lines missing from the ledger:" : `${discrepantStatements.length} statements have lines missing from the ledger:`}
           </div>
           {discrepantStatements.map(({ statement: s, discrepancy: d }) => (
             <button
@@ -8086,8 +8129,7 @@ function OwnerLedgerSection({
                 setGroupBy("statement");
               }}
             >
-              {s.sourceFileName} — says In {fmtCurrency(d.statedIn)} · Out {fmtCurrency(d.statedOut)}, only In {fmtCurrency(d.postedIn)} ·
-              Out {fmtCurrency(d.postedOut)} posted
+              {s.sourceFileName} — {describeMissing(d.missing, fmtCurrency).replace(/ Click Open to add (it|them)\.$/, "")}
             </button>
           ))}
         </div>
@@ -8203,8 +8245,7 @@ function OwnerLedgerSection({
                                         />
                                       </TooltipTrigger>
                                       <TooltipContent className="max-w-xs text-xs">
-                                        Statement says In {fmtCurrency(groupDiscrepancy.statedIn)} · Out {fmtCurrency(groupDiscrepancy.statedOut)}
-                                        , only In {fmtCurrency(groupDiscrepancy.postedIn)} · Out {fmtCurrency(groupDiscrepancy.postedOut)} posted.
+                                        {describeMissing(groupDiscrepancy.missing, fmtCurrency)}
                                       </TooltipContent>
                                     </Tooltip>
                                   )}
