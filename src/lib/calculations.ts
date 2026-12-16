@@ -891,54 +891,48 @@ export interface ActivityItem {
 }
 
 /**
- * Recent automated activity, computed client-side from existing provenance fields
- * (Expense.source, LedgerEntry.source, AiIntakeProposal.status) rather than a dedicated
- * activity-log table — nothing here is persisted, it's re-derived on every dashboard load.
+ * Recent real activity — money that actually moved, nothing else: every expense/paid bill (land
+ * tax, rates, repairs, agent fees — however it was recorded: typed in, marked paid, read off an
+ * email or agent statement) and every rent payment received. Paperwork events ("filed a rent
+ * statement") are deliberately left out. Re-derived on every load; nothing is persisted.
  */
-export function buildActivityFeed(state: {
-  expenses: Expense[];
-  ledger: LedgerEntry[];
-  aiProposals: AiIntakeProposal[];
-  properties: Property[];
-  tenants: Tenant[];
-}): ActivityItem[] {
+export function buildActivityFeed(
+  state: {
+    expenses: Expense[];
+    ledger: LedgerEntry[];
+    properties: Property[];
+    tenants: Tenant[];
+  },
+  limit = 10,
+): ActivityItem[] {
+  const today = todayISO();
   const items: ActivityItem[] = [];
+  const propSuffix = (propertyId?: string) => {
+    const prop = propertyId ? state.properties.find((p) => p.id === propertyId) : undefined;
+    return prop ? ` · ${propertyLabel(prop)}` : "";
+  };
 
   for (const e of state.expenses) {
-    if (e.source !== "email_auto" && e.source !== "agent_statement") continue;
-    const prop = state.properties.find((p) => p.id === e.propertyId);
+    if (!e.date || e.date > today || !(e.cost > 0)) continue;
+    const income = e.direction === "Income";
     items.push({
       id: `exp_${e.id}`,
       date: e.date,
-      label: `Matched a bill — ${e.itemName}${prop ? ` · ${propertyLabel(prop)}` : ""}`,
-      amount: -e.cost,
+      label: `${income ? "Received" : "Paid"} ${e.itemName || e.category || "expense"}${propSuffix(e.propertyId)}`,
+      amount: income ? e.cost : -e.cost,
     });
   }
 
   for (const entry of state.ledger) {
-    if (entry.source !== "bank_feed" && entry.source !== "agent_statement") continue;
+    if (!(entry.credit > 0) || !entry.date || entry.date > today) continue;
     const tenant = state.tenants.find((t) => t.id === entry.tenantId);
-    const prop = tenant ? state.properties.find((p) => p.id === tenant.propertyId) : undefined;
     items.push({
       id: `ledg_${entry.id}`,
       date: entry.date,
-      label:
-        entry.source === "agent_statement"
-          ? `Processed an agent statement${prop ? ` · ${propertyLabel(prop)}` : ""}`
-          : `Recorded rent received${tenant ? ` · ${tenant.name}` : ""}`,
-      amount: entry.credit || undefined,
+      label: `Rent received${tenant ? ` · ${tenant.name}` : ""}${propSuffix(tenant?.propertyId)}`,
+      amount: entry.credit,
     });
   }
 
-  for (const proposal of state.aiProposals) {
-    if (proposal.status !== "applied" || !proposal.created_at) continue;
-    const prop = state.properties.find((p) => p.id === proposal.propertyId);
-    items.push({
-      id: `prop_${proposal.id}`,
-      date: proposal.created_at.slice(0, 10),
-      label: `Filed a ${proposal.kind === "tenant_lease" ? "lease agreement" : "rent statement"}${prop ? ` · ${propertyLabel(prop)}` : ""}`,
-    });
-  }
-
-  return items.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 10);
+  return items.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).slice(0, limit);
 }

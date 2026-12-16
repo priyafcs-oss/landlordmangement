@@ -156,7 +156,7 @@ export function OverviewSection({
     metrics.totalDebt === 0 ? " with no debt" : ` against ${fmtCurrency(metrics.totalDebt)} of debt`
   }${alerts.length === 0 ? ", and nothing needs your attention right now." : `, but ${alerts.length} thing${alerts.length === 1 ? "" : "s"} need${alerts.length === 1 ? "s" : ""} attention.`}`;
 
-  const activityItems = buildActivityFeed({ expenses, ledger, aiProposals, properties, tenants });
+  const activityItems = buildActivityFeed({ expenses, ledger, properties, tenants });
   const upcomingBills = bills
     .filter((b) => b.status !== "Paid")
     .map((b) => ({ bill: b, days: daysUntil(b.dueDate) }))
