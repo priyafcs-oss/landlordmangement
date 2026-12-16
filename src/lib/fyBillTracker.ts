@@ -322,15 +322,38 @@ function shareOf(p: { start: string; end: string }, start: string, end: string):
  * most 30/31-day months (and 35/42 days into the others), so 95% flagged a normal month as "part". */
 const RENT_RECEIVED_THRESHOLD = 0.88;
 
+/** The days a rent payment covers, read from an agent statement line such as
+ * "Rent - Paid from 23/08/2026 to 17/10/2026 (Effective 17/10/2026)". Undefined when the line
+ * doesn't say (manual / bank-feed entries) — those count on the day they were received. */
+export function rentCoverage(e: Pick<LedgerEntry, "description">): { start: string; end: string } | undefined {
+  const m = /paid\s+from\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\s+to\s+(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(e.description ?? "");
+  if (!m) return undefined;
+  const iso = (d: string, mo: string, y: string) => `${y}-${pad(parseInt(mo, 10))}-${pad(parseInt(d, 10))}`;
+  const start = iso(m[1], m[2], m[3]);
+  const end = iso(m[4], m[5], m[6]);
+  if (Number.isNaN(Date.parse(start)) || Number.isNaN(Date.parse(end))) return undefined;
+  const span = daysBetween(start, end);
+  return span >= 0 && span <= 400 ? { start, end } : undefined;
+}
+
+/** How much of a rent payment belongs to [start, end]: spread evenly over the days it covers
+ * (rent paid in advance counts in the months it pays for), or all of it on its received date. */
+function rentShareIn(e: LedgerEntry, start: string, end: string): number {
+  const cover = rentCoverage(e);
+  if (!cover) return e.date >= start && e.date <= end ? e.credit : 0;
+  return e.credit * shareOf(cover, start, end) * ((daysBetween(start, end) + 1) / (daysBetween(cover.start, cover.end) + 1));
+}
+
 function rentRow(fy: string, ledger: LedgerEntry[], periods: TenancyPeriod[], today: string): TrackerSlot[] {
   const tenants = periods.map((p) => p.tenant);
+  const payments = rentPayments(ledger, tenants);
   return fyWindows(fy, "Monthly").map((w) => {
     const expected = periods.reduce(
       (s, p) => s + rentPerPeriod(p.tenant.rentAmount || 0, p.tenant.rentFrequency, "Monthly") * shareOf(p, w.start, w.end),
       0,
     );
-    const entries = rentPayments(ledger, tenants, w.start, w.end);
-    const received = entries.reduce((s, e) => s + e.credit, 0);
+    const entries = payments.filter((e) => rentShareIn(e, w.start, w.end) > 0.005);
+    const received = Math.round(entries.reduce((s, e) => s + rentShareIn(e, w.start, w.end), 0) * 100) / 100;
     const slot: TrackerSlot = {
       ...w,
       state: "upcoming",

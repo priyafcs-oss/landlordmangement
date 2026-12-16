@@ -6,6 +6,7 @@ import {
   fyWindows,
   missingBillCount,
   tenancyPeriods,
+  rentCoverage,
 } from "@/lib/fyBillTracker";
 import type { BillScheduleLine, Expense, LedgerEntry, Loan, LoanStatement, PropertyBill, Tenant } from "@/lib/types";
 
@@ -254,5 +255,34 @@ describe("rent per dwelling (Cornelia Rd, Junee St)", () => {
     ] as Tenant[];
     const periods = tenancyPeriods(flat, [], [{ id: "gf" }]);
     expect(periods.find((p) => p.tenant.id === "peter")?.end).toBe("2026-06-30");
+  });
+});
+
+describe("rent paid in advance counts in the months it covers (Junee St)", () => {
+  const credit = (date: string, amount: number, description: string) =>
+    ({ id: date, tenantId: "em", date, type: "Rent Payment", description, debit: 0, credit: amount }) as LedgerEntry;
+  const tenants = [{ id: "em", propertyId: "p1", rentAmount: 700, rentFrequency: "Weekly", leaseStart: "2026-07-01" } as Tenant];
+  const ledger = [
+    credit("2026-08-06", 700, "Rent - Paid from 02/08/2026 to 08/08/2026"),
+    credit("2026-08-12", 2000, "Rent - Paid from 09/08/2026 to 22/08/2026"),
+    credit("2026-08-17", 5000, "Rent - Paid from 23/08/2026 to 17/10/2026 (Effective 17/10/2026)"),
+  ];
+
+  it("reads the covered dates off an agent statement line", () => {
+    expect(rentCoverage(ledger[2])).toEqual({ start: "2026-08-23", end: "2026-10-17" });
+    expect(rentCoverage({ description: "Bank transfer" })).toBeUndefined();
+  });
+
+  it("spreads the $5,000 advance over Aug–Oct instead of piling it into August", () => {
+    const [row] = run([line({ type: "Rent", frequency: "Monthly" })], { tenants, ledger });
+    const [jul, aug, sep, oct, nov] = row.slots;
+    const perDay = 5000 / 56; // 23 Aug – 17 Oct
+    expect(jul.state).toBe("missing");
+    expect(aug.amount).toBeCloseTo(700 + 2000 + perDay * 9, 0);
+    expect(sep).toMatchObject({ state: "paid" });
+    expect(sep.amount).toBeCloseTo(perDay * 30, 0);
+    expect(oct.amount).toBeCloseTo(perDay * 17, 0);
+    expect(oct.state).toBe("part"); // paid only to 17 Oct
+    expect(nov.state).toBe("missing");
   });
 });
