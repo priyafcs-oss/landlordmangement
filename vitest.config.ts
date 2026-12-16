@@ -57,6 +57,9 @@ export default defineConfig({
           name: "client",
           environment: "jsdom",
           setupFiles: ["./tests/setup.client.ts"],
+          // Component tests that render the big dialogs (AddBillDialog, AddTransactionDialog) take
+          // well under a second alone but can pass 5s when the whole suite runs in parallel.
+          testTimeout: 20_000,
           // A directory glob, minus the specific files that need the "edge" project's node
           // environment + Deno shim below (they import real supabase/functions/** source).
           include: ["tests/unit/**/*.test.{ts,tsx}", "tests/integration/**/*.test.ts"],
