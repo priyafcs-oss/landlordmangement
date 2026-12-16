@@ -39,6 +39,7 @@ import {
   computeUpcomingRepayments,
   computeBufferDetails,
   computeInsuranceAlerts,
+  computeLoanAlerts,
   computeRentHeatmap,
   computeValueDebtTrend,
 } from "@/lib/overview";
@@ -139,7 +140,10 @@ export function OverviewSection({
     valueDebtRange,
   );
 
-  const alerts: string[] = [...insuranceAlerts.map((a) => a.label)];
+  const alerts: string[] = [
+    ...insuranceAlerts.map((a) => a.label),
+    ...computeLoanAlerts(loans, properties).map((a) => a.label),
+  ];
   if (cashflow.netPerMonth < 0) alerts.push("Cashflow was negative last month");
   if (metrics.lvrPercent >= 80) alerts.push(`LVR is high at ${metrics.lvrPercent}%`);
   if (bufferStatus.worstPct !== null && bufferStatus.worstPct < 100) {

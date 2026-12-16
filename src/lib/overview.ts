@@ -272,7 +272,9 @@ export interface OverviewAlert {
   label: string;
 }
 
-/** Rule-based (no AI) alerts: missing or soon-to-expire insurance for each property in scope. */
+/** Rule-based (no AI) alerts: insurance due for renewal soon, for each property in scope. (A
+ * property with no policy on file is deliberately NOT flagged — not every landlord records cover
+ * here, and the permanent warning was just noise.) */
 export function computeInsuranceAlerts(
   properties: Property[],
   policies: InsurancePolicy[],
@@ -284,10 +286,6 @@ export function computeInsuranceAlerts(
     const propPolicies = policies.filter((ip) => ip.propertyId === p.id);
     const active = propPolicies.filter((ip) => !ip.coverEnd || ip.coverEnd >= today);
     const suffix = multi ? ` — ${propertyLabel(p)}` : "";
-    if (active.length === 0) {
-      alerts.push({ id: `noins_${p.id}`, label: `No active insurance on file${suffix}` });
-      continue;
-    }
     for (const ip of active) {
       if (!ip.coverEnd) continue;
       const d = daysUntil(ip.coverEnd);
@@ -300,6 +298,23 @@ export function computeInsuranceAlerts(
     }
   }
   return alerts;
+}
+
+/** Rule-based alerts: an open loan with no repayment (EMI) amount recorded — without it the
+ * upcoming-repayments list, cash-flow forecast and interest estimates leave that loan out. */
+export function computeLoanAlerts(loans: Loan[], properties: Property[]): OverviewAlert[] {
+  const inScope = new Set(properties.map((p) => p.id));
+  const multi = properties.length > 1;
+  return loans
+    .filter((l) => inScope.has(l.propertyId) && l.status !== "Paid Off" && !(l.monthlyEmi > 0))
+    .map((l) => {
+      const property = properties.find((p) => p.id === l.propertyId);
+      const suffix = multi && property ? ` — ${propertyLabel(property)}` : "";
+      return {
+        id: `noemi_${l.id}`,
+        label: `No repayment (EMI) amount on file for the ${l.bankName || "loan"}${l.bankName ? " loan" : ""}${suffix}`,
+      };
+    });
 }
 
 export interface RentHeatmapCell {
