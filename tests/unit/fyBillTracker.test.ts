@@ -161,7 +161,7 @@ describe("buildLoanTrackerRows", () => {
       fy: FY,
       today: TODAY,
     });
-    expect(row.slots.slice(0, 7).map((s) => s.state)).toEqual(["paid", "paid", "missing", "missing", "missing", "missing", "due"]);
+    expect(row.slots.slice(0, 7).map((s) => s.state)).toEqual(["paid", "paid", "unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed", "due"]);
     expect(row.slots[0].amount).toBe(4960); // duplicate statement line counted once
     expect(row.slots[6]).toMatchObject({ date: "2027-01-08", amount: 5000 });
     expect(row.slots[7].state).toBe("upcoming");
@@ -169,9 +169,9 @@ describe("buildLoanTrackerRows", () => {
     expect(row.paidTotal).toBe(9920);
   });
 
-  it("assumes past direct-debit repayments went through", () => {
+  it("marks past repayments with no statement as unconfirmed, direct debit or not", () => {
     const [row] = buildLoanTrackerRows({ loans: [loan({ isDirectDebit: true, dueDayOfMonth: 14, nextRepaymentDate: "2026-12-14" })], statements: [], fy: FY, today: TODAY });
-    expect(row.slots.slice(0, 6).map((s) => s.state)).toEqual(["auto", "auto", "auto", "auto", "auto", "auto"]);
+    expect(row.slots.slice(0, 6).map((s) => s.state)).toEqual(["unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed"]);
     expect(row.next?.date).toBe("2027-01-14");
   });
 

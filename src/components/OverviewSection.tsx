@@ -546,8 +546,8 @@ export function OverviewSection({
                             · {r.propertyLabel} · {r.repaymentFrequency}
                           </span>
                           <span className="mt-0.5 block font-normal text-muted-foreground">
-                            <span className={r.isDirectDebit ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}>
-                              {r.isDirectDebit ? "Direct debit" : "Manual payment"}
+                            <span className="font-medium text-foreground/80">
+                              {r.isDirectDebit ? "Direct debit" : "Manual transfer"}
                             </span>
                             {r.linkedBankAccount ? ` · from ${r.linkedBankAccount}` : ""}
                           </span>

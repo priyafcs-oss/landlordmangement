@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { BillDetailDialog } from "@/components/BillDetailDialog";
 import { AddBillDialog } from "@/components/AddBillDialog";
+import { AddTransactionDialog } from "@/components/AddTransactionDialog";
 import { ausFinancialYear, billOwed, buildFyOptions, fmtCurrency, fyRange, isBillOverdue, todayISO } from "@/lib/calculations";
 import {
   BILL_LINE_LABEL,
@@ -61,7 +62,7 @@ export const STATE_CLASS: Record<TrackerSlot["state"], string> = {
   missing: "border-dashed border-destructive/60 text-destructive",
   upcoming: "border-dashed text-muted-foreground",
   na: "bg-muted/50 text-muted-foreground",
-  auto: "border-dashed border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-400",
+  unconfirmed: "border-dashed bg-muted/40 text-foreground/80",
 };
 
 /** "Instalment 3" → "Inst 3"; untitled bills fall back to their due month. */
@@ -79,10 +80,8 @@ function loanSlotText(slot: TrackerSlot): string {
   switch (slot.state) {
     case "paid":
       return `Paid ${money(slot.amount)} · ${shortDate(slot.date)}`;
-    case "auto":
-      return `Direct debit ${shortDate(slot.date)} · ${money(slot.amount)}`;
-    case "missing":
-      return `Not recorded · ${shortDate(slot.date)}`;
+    case "unconfirmed":
+      return `${shortDate(slot.date)} · ${money(slot.amount)} · unconfirmed`;
     case "due":
       return `Next ${shortDate(slot.date)} · ${money(slot.amount)}`;
     case "upcoming":
@@ -110,7 +109,7 @@ function slotText(slot: TrackerSlot, row: TrackerRow): string {
       return rent ? (slot.expected ? `Expect ${money(slot.expected)}` : "—") : "Not yet";
     case "na":
       return row.line.status === "not_taken" ? "Not taken" : row.line.status === "not_applicable" ? "Not applicable" : "No tenant";
-    case "auto":
+    case "unconfirmed":
       return "—";
   }
 }
@@ -274,6 +273,18 @@ function Slot({
       />
     );
   }
+  if (slot.expenses.length > 0) {
+    return (
+      <AddTransactionDialog
+        expense={slot.expenses[0]}
+        trigger={
+          <button type="button" className={`${cls} transition-opacity hover:opacity-80`} title={title}>
+            {body}
+          </button>
+        }
+      />
+    );
+  }
   if (slot.state === "missing" && row.line.type !== "Rent") {
     return (
       <button
@@ -348,13 +359,9 @@ function LoanRow({ row }: { row: LoanTrackerRow }) {
       </div>
       <div className="text-xs">
         <span
-          className={
-            loan.isDirectDebit
-              ? "rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-              : "rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-          }
+          className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground/80"
         >
-          {loan.isDirectDebit ? "Direct debit" : "Manual payment"}
+          {loan.isDirectDebit ? "Direct debit" : "Manual transfer"}
         </span>
         <span className="ml-1.5 text-muted-foreground">
           {from ? `From: ${from}` : "Paying account not set — add it on the loan"}
@@ -365,13 +372,7 @@ function LoanRow({ row }: { row: LoanTrackerRow }) {
           <div
             key={slot.key}
             className={`w-full rounded-md border px-2 py-1.5 text-left text-xs ${STATE_CLASS[slot.state]}`}
-            title={
-              slot.state === "auto"
-                ? "Direct debit — assumed paid; no loan statement on file for this month"
-                : slot.state === "missing"
-                  ? "No repayment recorded — upload the loan statement or record it on the loan"
-                  : undefined
-            }
+            title={slot.state === "unconfirmed" ? "No loan statement on file for this month yet — upload the statement (or record the repayment on the loan) to confirm it" : undefined}
           >
             <span className="block text-[10px] uppercase tracking-wide opacity-70">{slot.label}</span>
             <span className="block truncate font-medium">{loanSlotText(slot)}</span>

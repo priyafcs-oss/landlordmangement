@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import type { Property, PropertyBill } from "@/lib/types";
+import type { Expense, Property, PropertyBill } from "@/lib/types";
 
 const updateProperty = vi.fn();
 vi.mock("@/lib/store", () => ({
@@ -55,6 +55,19 @@ describe("FyBillTracker card", () => {
         ]),
       }),
     );
+    vi.useRealTimers();
+  });
+});
+
+describe("FyBillTracker card — payments with no bill", () => {
+  it("makes a slot paid from a transaction (e.g. water paid by the agent) clickable", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 12));
+    const water = { id: "e1", propertyId: "p1", itemName: "WATER", cost: 768.34, date: "2026-08-16", category: "Water Charges", source: "agent_statement" } as Expense;
+    render(
+      <FyBillTracker property={property} bills={[]} expenses={[water]} ledger={[]} tenants={[]} insurancePolicies={[]} />,
+    );
+    expect(screen.getByRole("button", { name: /Paid \$768 · 16 Aug/ })).toBeTruthy();
     vi.useRealTimers();
   });
 });

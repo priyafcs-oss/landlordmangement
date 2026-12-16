@@ -34,7 +34,7 @@ describe("MonthlyPaymentsTable", () => {
     expect(screen.getByText("December 2026")).toBeTruthy();
     expect(screen.getByText("10 Facer Ct")).toBeTruthy();
     expect(screen.getByText(/Due 20 Dec · \$612/)).toBeTruthy();
-    expect(screen.getByText("Manual")).toBeTruthy();
+    expect(screen.getByText("Manual transfer")).toBeTruthy();
     expect(screen.getByText("From: Offset 9999")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Next month" }));

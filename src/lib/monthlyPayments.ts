@@ -28,6 +28,8 @@ export interface PaymentEvent {
   amount?: number;
   paidDate?: string;
   bill?: PropertyBill;
+  /** A payment recorded as a transaction with no bill (e.g. paid by the agent off a statement). */
+  expense?: Expense;
   label?: string;
 }
 
@@ -47,8 +49,8 @@ export interface LoanCell {
   slot: TrackerSlot;
   /** Next scheduled repayment from today (shown when nothing falls in the month). */
   next?: { date: string; amount: number };
-  /** Earlier months this FY with a manual repayment not recorded. */
-  missedEarlier: number;
+  /** Earlier months this FY whose repayment has no statement on file yet. */
+  unconfirmedEarlier: number;
 }
 
 export interface RentCell {
@@ -76,7 +78,16 @@ export interface MonthlyPayments {
   /** Bill columns to show, in order — only types some property expects. */
   billColumns: BillScheduleType[];
   transfers: TransferGroup[];
-  summary: { dueCount: number; dueAmount: number; paidCount: number; paidAmount: number; attention: number };
+  summary: {
+    dueCount: number;
+    dueAmount: number;
+    paidCount: number;
+    paidAmount: number;
+    /** Loan repayments whose date has passed with no statement yet — neither paid nor missed. */
+    unconfirmedCount: number;
+    unconfirmedAmount: number;
+    attention: number;
+  };
 }
 
 const COLUMN_ORDER: BillScheduleType[] = ["Council Rates", "Water", "Land Tax", "Insurance", "Strata", "Electricity", "Gas", "Other"];
@@ -114,7 +125,7 @@ function lineEvents(row: TrackerRow, today: string): PaymentEvent[] {
     }
     for (const e of s.expenses) {
       const d = e.paidDate ?? e.date;
-      out.push({ state: "paid", date: d, paidDate: d, amount: e.cost, label: e.itemName });
+      out.push({ state: "paid", date: d, paidDate: d, amount: e.cost, label: e.itemName, expense: e });
     }
     if (s.state === "missing") out.push({ state: "missing", date: s.end, label: s.label });
   }
@@ -150,7 +161,7 @@ export function buildMonthlyPayments(params: {
   const fy = ausFinancialYear(start);
   const used = new Set<BillScheduleType>(ALWAYS);
   const transfers = new Map<string, TransferGroup>();
-  const summary = { dueCount: 0, dueAmount: 0, paidCount: 0, paidAmount: 0, attention: 0 };
+  const summary = { dueCount: 0, dueAmount: 0, paidCount: 0, paidAmount: 0, unconfirmedCount: 0, unconfirmedAmount: 0, attention: 0 };
 
   const rows = params.properties
     .filter((p) => !p.saleDate)
@@ -202,12 +213,14 @@ export function buildMonthlyPayments(params: {
       });
       const loans = loanRows.map((r): LoanCell => {
         const slot = r.slots.find((s) => s.start === start) ?? r.slots[0];
-        const missedEarlier = r.slots.filter((s) => s.end < start && s.state === "missing").length;
-        attention += missedEarlier + (slot.state === "missing" ? 1 : 0);
-        if (slot.state === "paid" || slot.state === "auto") {
+        const unconfirmedEarlier = r.slots.filter((s) => s.end < start && s.state === "unconfirmed").length;
+        if (slot.state === "paid") {
           summary.paidCount++;
           summary.paidAmount += slot.amount ?? 0;
-        } else if (slot.state === "due" || slot.state === "upcoming" || slot.state === "missing") {
+        } else if (slot.state === "unconfirmed") {
+          summary.unconfirmedCount++;
+          summary.unconfirmedAmount += slot.amount ?? 0;
+        } else if (slot.state === "due" || slot.state === "upcoming") {
           summary.dueCount++;
           summary.dueAmount += slot.amount ?? slot.expected ?? 0;
         }
@@ -219,7 +232,7 @@ export function buildMonthlyPayments(params: {
           g.total += amount;
           transfers.set(account, g);
         }
-        return { loan: r.loan, slot, next: r.next, missedEarlier };
+        return { loan: r.loan, slot, next: r.next, unconfirmedEarlier };
       });
 
       summary.attention += attention;

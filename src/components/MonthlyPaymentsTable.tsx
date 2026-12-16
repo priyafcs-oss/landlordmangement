@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowRightLeft, ChevronLeft, ChevronRight, ClipboardList
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { BillDetailDialog } from "@/components/BillDetailDialog";
+import { AddTransactionDialog } from "@/components/AddTransactionDialog";
 import { STATE_CLASS, money, shortDate } from "@/components/FyBillTracker";
 import { BILL_LINE_LABEL } from "@/lib/fyBillTracker";
 import { todayISO } from "@/lib/calculations";
@@ -76,6 +77,18 @@ function BillCellView({ cell, property }: { cell?: BillCell; property: Property 
               </button>
             }
           />
+        ) : e.expense ? (
+          <AddTransactionDialog
+            key={e.expense.id}
+            expense={e.expense}
+            trigger={
+              <button type="button" className="block w-full transition-opacity hover:opacity-80">
+                <Pill state={e.state} title={e.label}>
+                  {eventText(e)}
+                </Pill>
+              </button>
+            }
+          />
         ) : (
           <Pill key={i} state={e.state} title={e.label}>
             {eventText(e)}
@@ -104,10 +117,8 @@ function loanText(c: LoanCell): string {
   switch (s.state) {
     case "paid":
       return `Paid ${money(s.amount)} · ${shortDate(s.date)}`;
-    case "auto":
-      return `Debited ${shortDate(s.date)} · ${money(s.amount)}`;
-    case "missing":
-      return `Not recorded · ${shortDate(s.date)} · ${money(s.amount)}`;
+    case "unconfirmed":
+      return `${shortDate(s.date)} · ${money(s.amount)} · unconfirmed`;
     case "due":
     case "upcoming":
       return `${shortDate(s.date)} · ${money(s.amount ?? s.expected)}`;
@@ -122,7 +133,10 @@ function LoansCellView({ loans }: { loans: LoanCell[] }) {
     <div className="space-y-1.5">
       {loans.map((c) => (
         <div key={c.loan.id} className="space-y-0.5">
-          <Pill state={c.slot.state === "na" ? "upcoming" : c.slot.state}>
+          <Pill
+            state={c.slot.state === "na" ? "upcoming" : c.slot.state}
+            title={c.slot.state === "unconfirmed" ? "No loan statement on file for this month yet — upload the statement (or record the repayment on the loan) to confirm it" : undefined}
+          >
             <span className="block text-[10px] opacity-70">
               {c.loan.bankName}
               {last4(c.loan.accountNumber)}
@@ -130,14 +144,14 @@ function LoansCellView({ loans }: { loans: LoanCell[] }) {
             {loanText(c)}
           </Pill>
           <span className="block leading-tight text-muted-foreground">
-            <span className={c.loan.isDirectDebit ? "font-medium text-emerald-700 dark:text-emerald-400" : "font-medium text-amber-700 dark:text-amber-400"}>
-              {c.loan.isDirectDebit ? "Direct debit" : "Manual"}
+            <span className="font-medium text-foreground/80">
+              {c.loan.isDirectDebit ? "Direct debit" : "Manual transfer"}
             </span>
             {c.loan.linkedBankAccount ? ` · ${c.loan.linkedBankAccount}` : " · account not set"}
           </span>
-          {c.missedEarlier > 0 && (
-            <span className="flex items-center gap-1 font-medium text-destructive">
-              <AlertTriangle className="h-3 w-3" /> {c.missedEarlier} earlier not recorded
+          {c.unconfirmedEarlier > 0 && (
+            <span className="block text-muted-foreground" title="No loan statement on file for this month yet — upload the statement (or record the repayment on the loan) to confirm it">
+              {c.unconfirmedEarlier} earlier unconfirmed
             </span>
           )}
         </div>
@@ -203,7 +217,10 @@ export function MonthlyPaymentsTable(props: {
           <div className="rounded-md border p-2">
             <div className="text-muted-foreground">Paid</div>
             <div className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">{money(summary.paidAmount)}</div>
-            <div className="text-muted-foreground">{summary.paidCount} item{summary.paidCount === 1 ? "" : "s"}</div>
+            <div className="text-muted-foreground">
+              {summary.paidCount} item{summary.paidCount === 1 ? "" : "s"}
+              {summary.unconfirmedCount > 0 ? ` · ${summary.unconfirmedCount} unconfirmed (${money(summary.unconfirmedAmount)})` : ""}
+            </div>
           </div>
           <div className={`rounded-md border p-2 ${summary.attention > 0 ? "border-destructive/50 bg-destructive/5" : ""}`}>
             <div className="text-muted-foreground">Missed / overdue</div>
@@ -294,8 +311,8 @@ export function MonthlyPaymentsTable(props: {
         </div>
         <p className="text-xs text-muted-foreground">
           Bills show what falls due in {monthTitle(month)} (or the next one); ⚠ flags a bill missing or overdue earlier
-          this financial year, or a manual loan repayment with no statement on file. Direct debits with no statement are
-          assumed paid. Open a property for its full FY bills view.
+          this financial year. A loan repayment shows "unconfirmed" once its date has passed until a loan statement (or a
+          recorded repayment) confirms it. Open a property for its full FY bills view.
         </p>
       </CardContent>
     </Card>

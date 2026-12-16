@@ -39,8 +39,9 @@ export const BILL_LINE_LABEL: Record<BillScheduleType, string> = {
   Rent: "Rent income",
 };
 
-/** auto = a direct-debit loan repayment that has passed but has no statement on file (assumed paid). */
-export type SlotState = "paid" | "part" | "due" | "overdue" | "missing" | "upcoming" | "na" | "auto";
+/** unconfirmed = a loan repayment date that has passed with no loan statement on file yet —
+ * neutral, whether it's a direct debit or a manual transfer. */
+export type SlotState = "paid" | "part" | "due" | "overdue" | "missing" | "upcoming" | "na" | "unconfirmed";
 
 export interface TrackerSlot {
   key: string;
@@ -384,7 +385,7 @@ export function loanDueDates(
 }
 
 /** One row per open loan: each month of the FY shows the repayment recorded from loan statements,
- * or — with none on file — the scheduled one (a past one counts as paid when it's a direct debit). */
+ * or — with none on file — the scheduled one (a past one is "unconfirmed" until a statement shows it). */
 export function buildLoanTrackerRows(params: {
   loans: Loan[];
   statements: LoanStatement[];
@@ -421,7 +422,7 @@ export function buildLoanTrackerRows(params: {
         } else if (!due.length) {
           slot.state = "na";
         } else if (due[due.length - 1] < today) {
-          slot.state = loan.isDirectDebit ? "auto" : "missing";
+          slot.state = "unconfirmed";
           slot.amount = expected;
         } else {
           slot.amount = expected;
